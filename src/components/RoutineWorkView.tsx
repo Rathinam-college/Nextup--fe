@@ -438,22 +438,33 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     setFormTitle('');
     setFormDesc('');
     setFormFrequency(freq);
+    const gmDept = departments.find(
+      (d) =>
+        d.code?.trim().toUpperCase() === 'GM' ||
+        d.name?.trim().toLowerCase().includes('general management')
+    );
     const chosenDept = isGM
-      ? (activeDeptFilter !== 'ALL' ? Number(activeDeptFilter) : (departments[0]?.id ?? ''))
+      ? (activeDeptFilter !== 'ALL' ? Number(activeDeptFilter) : (gmDept ? gmDept.id : ''))
       : (currentUser.department ? Number(currentUser.department) : (departments[0]?.id ?? ''));
     setFormDept(chosenDept);
 
     if (isStaff) {
       setFormAssignee(currentUser.id);
     } else {
-      const deptStaff = staffList?.filter((s) => chosenDept && Number(s.department) === Number(chosenDept));
-      const isUserInDept = currentUser.department && Number(currentUser.department) === Number(chosenDept);
-      if (isUserInDept) {
+      const chosenDeptObj = departments.find((d) => Number(d.id) === Number(chosenDept));
+      const deptStaff = staffList?.filter((s) => {
+        if (!chosenDept || Number(s.id) === Number(currentUser.id)) return false;
+        if (s.department != null && Number(s.department) === Number(chosenDept)) return true;
+        if (chosenDeptObj && s.department_name && s.department_name.trim().toLowerCase() === chosenDeptObj.name.trim().toLowerCase()) return true;
+        if (chosenDeptObj && chosenDeptObj.code && s.department_code && s.department_code.trim().toLowerCase() === chosenDeptObj.code.trim().toLowerCase()) return true;
+        return false;
+      });
+      const isUserInDept = currentUser.department && chosenDept && Number(currentUser.department) === Number(chosenDept);
+      if (isUserInDept || !chosenDept || !deptStaff || deptStaff.length === 0) {
+        // Default to Self Assign for GM / empty / zero-staff departments (never leave at 0)
         setFormAssignee(currentUser.id);
-      } else if (deptStaff && deptStaff.length > 0) {
-        setFormAssignee(deptStaff[0].id);
       } else {
-        setFormAssignee('');
+        setFormAssignee(deptStaff[0].id);
       }
     }
 
@@ -500,7 +511,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
       title: formTitle.trim(),
       description: formDesc.trim(),
       frequency: formFrequency,
-      department: formDept ? Number(formDept) : (currentUser.department ? Number(currentUser.department) : null),
+      department: formDept ? Number(formDept) : (isGM ? null : (currentUser.department ? Number(currentUser.department) : null)),
       assigned_to: formAssignee ? Number(formAssignee) : null,
       priority: formPriority,
       target_time: formTargetTime.trim(),
@@ -619,31 +630,101 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     return allDepartmentOptions.find((d) => String(d.id) === String(activeDeptFilter)) || null;
   }, [allDepartmentOptions, activeDeptFilter]);
 
-  // Department-wise live stats
+  // Helper: check if an item is strictly private to its assignee (Self-assigned or GM/SuperAdmin-assigned)
+  const isPrivateToAssignee = useCallback(
+    (item: RoutineWorkItem): boolean => {
+      if (item.assigned_to == null || String(item.assigned_to) === '') return false;
+      const assignedId = Number(item.assigned_to);
+      const creatorId = item.created_by != null ? Number(item.created_by) : null;
+      if (creatorId != null && assignedId === creatorId) {
+        return true;
+      }
+      const assigneeUser = staffList?.find((s) => Number(s.id) === assignedId);
+      const execRoles = ['SUPER_ADMIN', 'GENERAL_MANAGER'];
+      if (assigneeUser && execRoles.includes(assigneeUser.role)) {
+        return true;
+      }
+      if (assignedId === Number(currentUser?.id) && isGM) {
+        return true;
+      }
+      return false;
+    },
+    [staffList, currentUser?.id, isGM]
+  );
+
+  // Strict privacy & departmental scoping:
+  // 1. Self-assigned or executive-assigned items are ONLY visible to assigned_to (never other users/staff/managers/GMs).
+  // 2. Non-GM users never see items assigned to a different specific user; they only see items assigned to them or shared dept team items.
+  // 3. GM/Admin see all non-private shared/delegated items across departments plus their own private items.
+  const canUserViewItem = useCallback(
+    (item: RoutineWorkItem): boolean => {
+      const uid = Number(currentUser?.id);
+      const hasAssignee = item.assigned_to != null && String(item.assigned_to) !== '';
+      const assignedId = hasAssignee ? Number(item.assigned_to) : null;
+      const creatorId = item.created_by != null ? Number(item.created_by) : null;
+
+      if (assignedId != null) {
+        if (assignedId === uid) return true;
+        if (isPrivateToAssignee(item)) return false;
+        if (!isGM) return false;
+        return true;
+      }
+
+      if (isGM) return true;
+      if (currentUser?.department) {
+        return isItemInDept(item, Number(currentUser.department));
+      }
+      return creatorId === uid;
+    },
+    [isGM, currentUser?.id, currentUser?.department, isItemInDept, isPrivateToAssignee]
+  );
+
+  const canUserModifyItem = useCallback(
+    (item: RoutineWorkItem): boolean => {
+      const uid = Number(currentUser?.id);
+      const hasAssignee = item.assigned_to != null && String(item.assigned_to) !== '';
+      const assignedId = hasAssignee ? Number(item.assigned_to) : null;
+      const creatorId = item.created_by != null ? Number(item.created_by) : null;
+      if (isPrivateToAssignee(item)) {
+        return assignedId === uid;
+      }
+      return isGM || isDeptManager || creatorId === uid;
+    },
+    [currentUser?.id, isGM, isDeptManager, isPrivateToAssignee]
+  );
+
+  // Items strictly visible to current user
+  const visibleItems = useMemo(
+    () => items.filter((item) => canUserViewItem(item)),
+    [items, canUserViewItem]
+  );
+
+  // Department-wise live stats (scoped to visibleItems)
   const deptStats = useMemo(() => {
     const statsMap = new Map<string, { total: number; completed: number; percent: number }>();
     allDepartmentOptions.forEach((d) => {
-      const deptItems = items.filter((i) => isItemInDept(i, d.id, d.name));
+      const deptItems = visibleItems.filter((i) => isItemInDept(i, d.id, d.name));
       const done = deptItems.filter((i) => isItemCompletedCurrentCycle(i).completed).length;
       const pct = deptItems.length > 0 ? Math.round((done / deptItems.length) * 100) : 0;
       statsMap.set(String(d.id), { total: deptItems.length, completed: done, percent: pct });
     });
     return statsMap;
-  }, [allDepartmentOptions, items, logs, isItemInDept]);
+  }, [allDepartmentOptions, visibleItems, logs, isItemInDept]);
 
   const selectedDeptStats = useMemo(() => {
-    if (!selectedDeptObj) return { total: items.length, completed: 0, percent: 0 };
+    if (!selectedDeptObj) return { total: visibleItems.length, completed: 0, percent: 0 };
     return deptStats.get(String(selectedDeptObj.id)) || { total: 0, completed: 0, percent: 0 };
-  }, [selectedDeptObj, deptStats, items.length]);
+  }, [selectedDeptObj, deptStats, visibleItems.length]);
 
-  // Staff list for the modal, strictly filtered by the selected department (formDept)
+  // Other department personnel for the modal (Self Assign is always included separately for all departments)
   const modalAvailableStaff = useMemo(() => {
     if (!staffList || staffList.length === 0) return [];
-    if (!formDept) return staffList;
+    const others = staffList.filter((s) => Number(s.id) !== Number(currentUser?.id));
+    if (!formDept) return others;
 
     const currentDeptObj = departments.find((d) => Number(d.id) === Number(formDept));
 
-    return staffList.filter((s) => {
+    return others.filter((s) => {
       // 1. Direct ID match
       if (s.department != null && Number(s.department) === Number(formDept)) {
         return true;
@@ -662,7 +743,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
       }
       return false;
     });
-  }, [staffList, formDept, departments, editingItem]);
+  }, [staffList, formDept, departments, editingItem, currentUser?.id]);
 
   // Toolbar staff list, scoped to active department filter
   const toolbarStaffList = useMemo(() => {
@@ -674,39 +755,21 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     return staffList.filter((s) => {
       if (s.department != null && Number(s.department) === Number(activeDeptFilter)) return true;
       if (selectedDeptObj && s.department_name && s.department_name.trim().toLowerCase() === selectedDeptObj.name.trim().toLowerCase()) return true;
-      const hasItem = items.some((i) => isItemInDept(i, activeDeptFilter, selectedDeptObj?.name) && Number(i.assigned_to) === Number(s.id));
+      const hasItem = visibleItems.some((i) => isItemInDept(i, activeDeptFilter, selectedDeptObj?.name) && Number(i.assigned_to) === Number(s.id));
       return hasItem;
     });
-  }, [staffList, activeDeptFilter, selectedDeptObj, items, isItemInDept, isGM, currentUser?.department]);
-
-  // Helper: check if non-GM user can access routine item (same department OR assigned OR created by user)
-  const canUserViewItem = useCallback(
-    (item: RoutineWorkItem): boolean => {
-      if (isGM) return true;
-      const uid = Number(currentUser?.id);
-      const isAssigned = item.assigned_to != null && Number(item.assigned_to) === uid;
-      const isCreator = item.created_by != null && Number(item.created_by) === uid;
-      if (currentUser?.department) {
-        return isItemInDept(item, Number(currentUser.department)) || isAssigned || isCreator;
-      }
-      return isAssigned || isCreator;
-    },
-    [isGM, currentUser?.id, currentUser?.department, isItemInDept]
-  );
+  }, [staffList, activeDeptFilter, selectedDeptObj, visibleItems, isItemInDept, isGM, currentUser?.department]);
 
   // Computed Scoped Items
   const filteredItems = useMemo(() => {
-    return items.filter((item) => {
+    return visibleItems.filter((item) => {
       // Frequency Filter
       if (activeFrequency !== 'ALL' && item.frequency !== activeFrequency) {
         return false;
       }
 
-      // Role & Department Visibility:
-      // GM/Admin see all departments (filtered by activeDeptFilter); non-GM see their dept + assigned/created items.
-      if (!isGM) {
-        if (!canUserViewItem(item)) return false;
-      } else if (activeDeptFilter !== 'ALL') {
+      // Department filter for GM/Admin
+      if (isGM && activeDeptFilter !== 'ALL') {
         if (!isItemInDept(item, activeDeptFilter, selectedDeptObj?.name)) {
           return false;
         }
@@ -742,15 +805,13 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
 
       return true;
     });
-  }, [items, logs, activeFrequency, activeDeptFilter, selectedDeptObj, staffFilter, onlyMyTasks, statusFilter, searchQuery, currentUser?.id, isGM, canUserViewItem, isItemInDept]);
+  }, [visibleItems, logs, activeFrequency, activeDeptFilter, selectedDeptObj, staffFilter, onlyMyTasks, statusFilter, searchQuery, currentUser?.id, isGM, isItemInDept]);
 
   // Frequency-wise completion stats (Scoped dynamically to role & active department)
   const stats = useMemo(() => {
-    let scoped = items;
-    if (!isGM) {
-      scoped = items.filter((i) => canUserViewItem(i));
-    } else if (activeDeptFilter !== 'ALL') {
-      scoped = items.filter((i) => isItemInDept(i, activeDeptFilter, selectedDeptObj?.name));
+    let scoped = visibleItems;
+    if (isGM && activeDeptFilter !== 'ALL') {
+      scoped = visibleItems.filter((i) => isItemInDept(i, activeDeptFilter, selectedDeptObj?.name));
     }
 
     const calc = (freq: RoutineFrequency) => {
@@ -834,16 +895,18 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     return logs.filter((log) => {
       const item = items.find((i) => String(i.id) === String(log.item_id || (log as any).item));
 
-      // Department & Role Visibility:
-      if (!isGM) {
-        const deptId = log.department_id || item?.department_id || item?.department;
-        const assignedTo = item?.assigned_to;
-        const createdBy = item?.created_by;
+      // Department, Privacy & Role Visibility:
+      const uid = Number(currentUser?.id);
+      if (item) {
+        if (!canUserViewItem(item)) {
+          return false;
+        }
+      } else if (!isGM) {
+        const deptId = log.department_id;
         const completedBy = log.completed_by_id || log.completed_by;
-        const uid = Number(currentUser?.id);
         const inDept = currentUser?.department && deptId != null && Number(deptId) === Number(currentUser.department);
-        const isInvolved = Number(assignedTo) === uid || Number(createdBy) === uid || Number(completedBy) === uid;
-        if (!inDept && !isInvolved) {
+        const isSelf = Number(completedBy) === uid;
+        if (!inDept && !isSelf) {
           return false;
         }
       }
@@ -1794,7 +1857,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                     maxWidth: '160px',
                   }}
                 >
-                  <option value="ALL">All Departments ({items.length})</option>
+                  <option value="ALL">All Departments ({visibleItems.length})</option>
                   {allDepartmentOptions.map((d) => {
                     const stat = deptStats.get(String(d.id));
                     return (
@@ -2159,13 +2222,17 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                               🏢 {item.department_name || item.department_code}
                             </span>
                           ) : (
-                            <span style={{ color: 'var(--notion-text-dim)', fontSize: '11px' }}>General</span>
+                            <span style={{ color: 'var(--notion-text-dim)', fontSize: '11px' }}>
+                              {isPrivateToAssignee(item) ? '🔒 Personal / All Dept' : 'General'}
+                            </span>
                           )}
                         </td>
 
                         <td style={{ padding: '11px 12px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
-                          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--notion-text)' }}>
-                            {item.assigned_to_name || 'Department Team'}
+                          <div style={{ fontSize: '12px', fontWeight: 600, color: Number(item.assigned_to) === Number(currentUser.id) ? '#7c3aed' : 'var(--notion-text)' }}>
+                            {Number(item.assigned_to) === Number(currentUser.id)
+                              ? '🔒 Self Assigned (Only Me)'
+                              : (item.assigned_to_name ? `${isPrivateToAssignee(item) ? '🔒 ' : ''}${item.assigned_to_name}` : 'Department Team')}
                           </div>
                           {item.created_by_name && (
                             <div style={{ fontSize: '10.5px', color: 'var(--notion-text-dim)' }}>
@@ -2229,7 +2296,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                             >
                               <AlertTriangle size={11} />
                             </button>
-                            {(isGM || isDeptManager || Number(item.created_by) === Number(currentUser.id) || isItemInDept(item, Number(currentUser.department))) && (
+                            {canUserModifyItem(item) && (
                               <button
                                 type="button"
                                 onClick={() => handleOpenEditModal(item)}
@@ -2239,7 +2306,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                                 <Edit size={13} />
                               </button>
                             )}
-                            {(isGM || isDeptManager || Number(item.created_by) === Number(currentUser.id)) && (
+                            {canUserModifyItem(item) && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteItem(item.id)}
@@ -2362,7 +2429,23 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                           </span>
                         )}
 
-                        {item.assigned_to_name ? (
+                        {Number(item.assigned_to) === Number(currentUser.id) ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              color: '#7c3aed',
+                              background: 'rgba(124, 58, 237, 0.1)',
+                              padding: '1px 7px',
+                              borderRadius: '6px',
+                            }}
+                          >
+                            🔒 Self Assigned (Only Me)
+                          </span>
+                        ) : item.assigned_to_name ? (
                           <span
                             style={{
                               display: 'inline-flex',
@@ -2373,7 +2456,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                             }}
                           >
                             <UserIcon size={11} />
-                            {item.assigned_to_name}
+                            {isPrivateToAssignee(item) ? '🔒 ' : ''}{item.assigned_to_name}
                           </span>
                         ) : (
                           <span
@@ -2523,7 +2606,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                     </button>
 
                     {/* Edit Button */}
-                    {(isGM || isDeptManager || Number(item.created_by) === Number(currentUser.id)) && (
+                    {canUserModifyItem(item) && (
                       <button
                         type="button"
                         onClick={() => handleOpenEditModal(item)}
@@ -2541,7 +2624,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                     )}
 
                     {/* Delete Button */}
-                    {(isGM || isDeptManager || Number(item.created_by) === Number(currentUser.id)) && (
+                    {canUserModifyItem(item) && (
                       <button
                         type="button"
                         onClick={() => handleDeleteItem(item.id)}
@@ -3379,18 +3462,26 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                     onChange={(e) => {
                       const newDeptId = e.target.value ? Number(e.target.value) : '';
                       setFormDept(newDeptId);
-                      // If chosen assignee does not belong to the newly selected department, reset assignee
+                      // Preserve Self Assign across ALL departments
+                      if (Number(formAssignee) === Number(currentUser.id)) {
+                        return;
+                      }
+                      const newDeptObj = newDeptId ? departments.find((d) => Number(d.id) === Number(newDeptId)) : undefined;
+                      const deptMatches = (s: User) => {
+                        if (!newDeptId) return true;
+                        if (s.department != null && Number(s.department) === Number(newDeptId)) return true;
+                        if (newDeptObj && s.department_name && s.department_name.trim().toLowerCase() === newDeptObj.name.trim().toLowerCase()) return true;
+                        if (newDeptObj && newDeptObj.code && s.department_code && s.department_code.trim().toLowerCase() === newDeptObj.code.trim().toLowerCase()) return true;
+                        return false;
+                      };
+                      const newDeptStaff = (staffList || []).filter((s) => Number(s.id) !== Number(currentUser.id) && deptMatches(s));
                       if (newDeptId && formAssignee) {
-                        const newDeptObj = departments.find((d) => Number(d.id) === Number(newDeptId));
-                        const stillBelongs = staffList?.some((s) => {
-                          if (Number(s.id) !== Number(formAssignee)) return false;
-                          if (s.department != null && Number(s.department) === Number(newDeptId)) return true;
-                          if (newDeptObj && s.department_name && s.department_name.trim().toLowerCase() === newDeptObj.name.trim().toLowerCase()) return true;
-                          return false;
-                        });
+                        const stillBelongs = newDeptStaff.some((s) => Number(s.id) === Number(formAssignee));
                         if (!stillBelongs) {
-                          setFormAssignee('');
+                          setFormAssignee(newDeptStaff.length === 0 ? currentUser.id : '');
                         }
+                      } else if (!formAssignee && (!newDeptId || newDeptStaff.length === 0)) {
+                        setFormAssignee(currentUser.id);
                       }
                     }}
                     style={{
@@ -3406,7 +3497,9 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                       cursor: !isGM ? 'not-allowed' : 'pointer',
                     }}
                   >
-                    <option value="">Select Department</option>
+                    <option value="">
+                      {isGM ? 'All Departments (Personal / Cross-Dept)' : 'Select Department'}
+                    </option>
                     {departments.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.name} ({d.code})
@@ -3417,7 +3510,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
 
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '6px', color: 'var(--notion-text)' }}>
-                    Assigned Personnel {formDept ? `(${modalAvailableStaff.length})` : ''}
+                    Assigned Personnel ({1 + modalAvailableStaff.length})
                   </label>
                   <select
                     value={String(formAssignee)}
@@ -3434,20 +3527,31 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                       cursor: 'pointer',
                     }}
                   >
-                    <option value="">
-                      {modalAvailableStaff.length === 0
-                        ? (formDept ? 'Entire Department Team (No individual staff assigned)' : 'Select Department first')
-                        : 'Entire Department Team (All Dept Staff)'}
+                    <option value={String(currentUser.id)}>
+                      ⭐ Self Assign ({currentUser.full_name || currentUser.username}) — Only Me
                     </option>
+                    {!isStaff && formDept && (
+                      <option value="">
+                        Entire Department Team (Shared with Dept &amp; GM)
+                      </option>
+                    )}
                     {modalAvailableStaff.map((s) => (
                       <option key={s.id} value={s.id}>
                         {s.full_name || s.username} {s.department_code ? `[${s.department_code}]` : ''}
                       </option>
                     ))}
                   </select>
-                  {formDept && modalAvailableStaff.length === 0 && (
-                    <span style={{ fontSize: '11px', color: '#f59e0b', marginTop: '4px', display: 'block' }}>
-                      ⚠️ No individual staff registered; visible to department team &amp; GM.
+                  {Number(formAssignee) === Number(currentUser.id) ? (
+                    <span style={{ fontSize: '11px', color: '#7c3aed', marginTop: '4px', display: 'block', fontWeight: 600 }}>
+                      🔒 Self Assigned: Visible ONLY to you ({currentUser.full_name || currentUser.username}). Hidden from all other users.
+                    </span>
+                  ) : formAssignee ? (
+                    <span style={{ fontSize: '11px', color: '#0284c7', marginTop: '4px', display: 'block', fontWeight: 600 }}>
+                      👤 User-Specific: Visible only to the assigned user{isGM ? ' (and you)' : ''}. Hidden from other staff.
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: '11px', color: '#059669', marginTop: '4px', display: 'block' }}>
+                      🏢 Department Shared: Visible to everyone in this department &amp; GM.
                     </span>
                   )}
                 </div>
