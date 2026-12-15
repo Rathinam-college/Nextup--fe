@@ -144,10 +144,14 @@ export const NotionListView: React.FC<NotionListViewProps> = ({
     const isGM = currentUserRole === 'GENERAL_MANAGER' || currentUserRole === 'SUPER_ADMIN';
     const visibleSource = sourceTasks.filter((t) => {
       if (!isGM) {
-        if (t.is_gm_own_task || t.department_code === 'GM') return false;
-        const assignee = staffList?.find((s) => s.id === t.assigned_to);
-        if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
-          return false;
+        if (t.is_gm_own_task) return false;
+        const { team } = parseCoAssignedTeam(t.description);
+        if (team.length === 0) {
+          if (t.department_code === 'GM') return false;
+          const assignee = staffList?.find((s) => s.id === t.assigned_to);
+          if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
+            return false;
+          }
         }
       }
       return true;
@@ -176,10 +180,14 @@ export const NotionListView: React.FC<NotionListViewProps> = ({
     return sourceTasks.filter((t) => {
       // GM personal task privacy
       if (!isGM) {
-        if (t.is_gm_own_task || t.department_code === 'GM') return false;
-        const assignee = staffList?.find((s) => s.id === t.assigned_to);
-        if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
-          return false;
+        if (t.is_gm_own_task) return false;
+        const { team } = parseCoAssignedTeam(t.description);
+        if (team.length === 0) {
+          if (t.department_code === 'GM') return false;
+          const assignee = staffList?.find((s) => s.id === t.assigned_to);
+          if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
+            return false;
+          }
         }
       }
 

@@ -466,25 +466,25 @@ const DashboardContent: React.FC = () => {
   // Filter tasks based on selected department, staff, and search query
   const filteredTasks = tasks.filter((t) => {
     // GM Own tasks must NEVER be shown to anyone except GM and Super Admin
-    if (!isGM) {
-      if (t.is_gm_own_task || t.department_code === 'GM') {
-        return false;
-      }
-      const assignee = staffList.find((s) => s.id === t.assigned_to);
-      if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
-        return false;
-      }
-    }
-    const isCreator = t.created_by === currentUser?.id;
-    if (!isGM && currentUser?.department && t.department !== currentUser.department && !isCreator) {
-      return false;
-    }
-    // Strict Task Isolation: Non-GM users see tasks directly assigned, co-assigned, or created by them
+    // Strict Task Isolation: Non-GM users see tasks directly assigned, co-assigned, or created by them (including cross-dept co-assignments)
     if (!isGM) {
       const { team } = parseCoAssignedTeam(t.description);
-      const isDirectAssignee = t.assigned_to === currentUser?.id;
-      const isCoAssignee = team.some((m) => m.assignedToId === currentUser?.id || m.staffId === currentUser?.id);
-      if (!isDirectAssignee && !isCoAssignee && !isCreator) {
+      if (t.is_gm_own_task) {
+        return false;
+      }
+      if (team.length === 0) {
+        if (t.department_code === 'GM') return false;
+        const assignee = staffList.find((s) => s.id === t.assigned_to);
+        if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
+          return false;
+        }
+      }
+      const isCreator = t.created_by === currentUser?.id;
+      const isDirectOrCoAssignee = currentUser?.id ? isTaskAssignedToStaff(t, currentUser.id, currentUser) : false;
+      if (!isDirectOrCoAssignee && !isCreator) {
+        return false;
+      }
+      if (currentUser?.department && !isDirectOrCoAssignee && !isCreator && !isTaskInDepartment(t, currentUser.department)) {
         return false;
       }
     }
@@ -864,10 +864,11 @@ const DashboardContent: React.FC = () => {
               {currentView === 'report' && (
                 <NotionReportsView
                   tasks={tasks.filter((t) => {
-                    if (!isGM && currentUser?.department && t.department !== currentUser.department) {
-                      return false;
-                    }
-                    return true;
+                    if (isGM) return true;
+                    const isParticipant = currentUser?.id ? isTaskAssignedToStaff(t, currentUser.id, currentUser) : false;
+                    const isCreator = t.created_by === currentUser?.id;
+                    if (isParticipant || isCreator) return true;
+                    return Boolean(currentUser?.department && isTaskInDepartment(t, currentUser.department));
                   })}
                   departments={visibleDepartments}
                   stats={dashboardStats}

@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Task, Department, User, Role } from '../types';
 import { api } from '../services/api';
+import { parseCoAssignedTeam } from '../utils/coAssignUtils';
+import { isTaskAssignedToStaff, isTaskInDepartment } from '../utils/taskFilterUtils';
 import {
   Flame,
   Clock,
@@ -182,13 +184,15 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
   const candidateTasks = useMemo(() => {
     return tasks.filter((t) => {
       // 1. Department isolation / selection filter
-      if (selectedDeptId !== 'ALL' && t.department !== selectedDeptId) {
-        return false;
+      if (selectedDeptId !== 'ALL') {
+        const deptObj = departments.find((d) => d.id === selectedDeptId);
+        if (!isTaskInDepartment(t, selectedDeptId, deptObj?.name)) return false;
       }
 
       // 2. Person name / assignee filter
-      if (selectedPersonId !== 'ALL' && t.assigned_to !== selectedPersonId) {
-        return false;
+      if (selectedPersonId !== 'ALL') {
+        const personObj = staffList.find((s) => s.id === selectedPersonId);
+        if (!isTaskAssignedToStaff(t, selectedPersonId, personObj)) return false;
       }
 
       // 3. Search query filter
@@ -197,7 +201,9 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
         const matchesTitle = t.title.toLowerCase().includes(q);
         const matchesAssignee = t.assigned_to_name?.toLowerCase().includes(q);
         const matchesDept = t.department_name?.toLowerCase().includes(q);
-        if (!matchesTitle && !matchesAssignee && !matchesDept) return false;
+        const { team } = parseCoAssignedTeam(t.description);
+        const matchesCo = team.some((m) => m.staffName.toLowerCase().includes(q) || (m.deptName && m.deptName.toLowerCase().includes(q)));
+        if (!matchesTitle && !matchesAssignee && !matchesDept && !matchesCo) return false;
       }
 
       return true;
@@ -262,7 +268,7 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
 
   const departmentStats = useMemo(() => {
     return departments.map((dept) => {
-      const deptTasks = tasks.filter((t) => t.department === dept.id && t.status !== 'CLOSED');
+      const deptTasks = tasks.filter((t) => isTaskInDepartment(t, dept.id, dept.name) && t.status !== 'CLOSED');
       const urgentCount = deptTasks.filter((t) => {
         const tl = isDueTodayOrOverdue(t);
         return tl?.isToday || tl?.isOverdue || t.priority === 'URGENT' || t.priority === 'HIGH';
@@ -335,7 +341,7 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
 
   const handleDispatchShareEmail = async () => {
     if (!activeStaffObj) return;
-    const staffTasks = displayedTasks.filter((t) => t.assigned_to === activeStaffObj.id);
+    const staffTasks = displayedTasks.filter((t) => isTaskAssignedToStaff(t, activeStaffObj.id, activeStaffObj));
     const targetTask = staffTasks[0] || displayedTasks[0];
     if (!targetTask) return;
 
@@ -399,8 +405,14 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
   const urgentStaffGroups = useMemo(() => {
     const candidateUrgentTasks = tasks.filter((t) => {
       if (t.status === 'CLOSED') return false;
-      if (selectedDeptId !== 'ALL' && t.department !== selectedDeptId) return false;
-      if (selectedPersonId !== 'ALL' && t.assigned_to !== selectedPersonId) return false;
+      if (selectedDeptId !== 'ALL') {
+        const deptObj = departments.find((d) => d.id === selectedDeptId);
+        if (!isTaskInDepartment(t, selectedDeptId, deptObj?.name)) return false;
+      }
+      if (selectedPersonId !== 'ALL') {
+        const personObj = staffList.find((s) => s.id === selectedPersonId);
+        if (!isTaskAssignedToStaff(t, selectedPersonId, personObj)) return false;
+      }
 
       const timeline = isDueTodayOrOverdue(t);
       const isUrgent = t.priority === 'URGENT' || t.priority === 'HIGH';
@@ -1428,7 +1440,7 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
                 👥 — All Staff Members ({selectedDeptId === 'ALL' ? 'Across All Departments' : activeDepartmentObj?.name}) —
               </option>
               {filteredStaffList.map((staff) => {
-                const staffTasks = tasks.filter((t) => t.assigned_to === staff.id && t.status !== 'CLOSED');
+                const staffTasks = tasks.filter((t) => isTaskAssignedToStaff(t, staff.id, staff) && t.status !== 'CLOSED');
                 const staffUrgentCount = staffTasks.filter((t) => {
                   const tl = isDueTodayOrOverdue(t);
                   return tl?.isToday || tl?.isOverdue || t.status === 'PENDING_GM_APPROVAL' || t.priority === 'URGENT';
@@ -1463,7 +1475,7 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
             </button>
 
             {filteredStaffList.map((staff) => {
-              const staffTasks = tasks.filter((t) => t.assigned_to === staff.id && t.status !== 'CLOSED');
+              const staffTasks = tasks.filter((t) => isTaskAssignedToStaff(t, staff.id, staff) && t.status !== 'CLOSED');
               const staffUrgentCount = staffTasks.filter((t) => {
                 const tl = isDueTodayOrOverdue(t);
                 return tl?.isToday || tl?.isOverdue || t.status === 'PENDING_GM_APPROVAL' || t.priority === 'URGENT';
@@ -2085,8 +2097,8 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
               </thead>
               <tbody>
                 {filteredStaffList.map((staff) => {
-                  const staffTasks = displayedTasks.filter((t) => t.assigned_to === staff.id);
-                  const allStaffTasks = tasks.filter((t) => t.assigned_to === staff.id);
+                  const staffTasks = displayedTasks.filter((t) => isTaskAssignedToStaff(t, staff.id, staff));
+                  const allStaffTasks = tasks.filter((t) => isTaskAssignedToStaff(t, staff.id, staff));
                   const openTasks = staffTasks.filter((t) => t.status === 'TODO' || t.status === 'CHANGES_REQUESTED');
                   const inProcessTasks = staffTasks.filter((t) => t.status === 'IN_PROGRESS' || t.status === 'PENDING_GM_APPROVAL');
                   const completedTasks = allStaffTasks.filter((t) => t.status === 'CLOSED');
@@ -2527,7 +2539,7 @@ export const NotionGMTodayView: React.FC<NotionGMTodayViewProps> = ({
                     type="button"
                     onClick={() => {
                       if (activeStaffObj) {
-                        const staffTasks = displayedTasks.filter((t) => t.assigned_to === activeStaffObj.id);
+                        const staffTasks = displayedTasks.filter((t) => isTaskAssignedToStaff(t, activeStaffObj.id, activeStaffObj));
                         handleOpenWhatsAppForStaff({
                           user: activeStaffObj,
                           tasks: staffTasks.length > 0 ? staffTasks : displayedTasks,

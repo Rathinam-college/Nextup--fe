@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Task, Department, User, Role } from '../types';
 import { parseCoAssignedTeam } from '../utils/coAssignUtils';
+import { isTaskAssignedToStaff, isTaskInDepartment } from '../utils/taskFilterUtils';
 import {
   Building,
   User as UserIcon,
@@ -137,11 +138,11 @@ export const NotionTableView: React.FC<NotionTableViewProps> = ({
     return departments.find((d) => d.id === selectedDeptId) || null;
   }, [departments, selectedDeptId]);
 
-  // Tasks scoped to the selected department
+  // Tasks scoped to the selected department (including co-assigned members in that department)
   const departmentScopedTasks = useMemo(() => {
     if (selectedDeptId === 'ALL') return sourceTasks;
-    return sourceTasks.filter((t) => t.department === selectedDeptId);
-  }, [sourceTasks, selectedDeptId]);
+    return sourceTasks.filter((t) => isTaskInDepartment(t, selectedDeptId, activeDepartment?.name));
+  }, [sourceTasks, selectedDeptId, activeDepartment?.name]);
 
   // KPI Overview Metrics for current context
   const kpiMetrics = useMemo(() => {
@@ -169,7 +170,7 @@ export const NotionTableView: React.FC<NotionTableViewProps> = ({
   // Department statistics breakdown
   const departmentStats = useMemo(() => {
     return departments.map((dept) => {
-      const deptTasks = sourceTasks.filter((t) => t.department === dept.id);
+      const deptTasks = sourceTasks.filter((t) => isTaskInDepartment(t, dept.id, dept.name));
       const openCount = deptTasks.filter((t) => t.status === 'TODO' || t.status === 'CHANGES_REQUESTED').length;
       const inProcessCount = deptTasks.filter((t) => t.status === 'IN_PROGRESS' || t.status === 'PENDING_GM_APPROVAL').length;
       const completedCount = deptTasks.filter((t) => t.status === 'CLOSED').length;
@@ -205,8 +206,8 @@ export const NotionTableView: React.FC<NotionTableViewProps> = ({
 
         if (matchesStaff) return true;
 
-        // Also check if any task assigned to this staff matches the query
-        const userTasks = departmentScopedTasks.filter((t) => t.assigned_to === s.id);
+        // Also check if any task assigned or co-assigned to this staff matches the query
+        const userTasks = departmentScopedTasks.filter((t) => isTaskAssignedToStaff(t, s.id, s));
         return userTasks.some(
           (t) =>
             t.title.toLowerCase().includes(q) ||
@@ -222,7 +223,7 @@ export const NotionTableView: React.FC<NotionTableViewProps> = ({
   // Precompute staff workload status before applying the active workload filter
   const allStaffWorkloadRows = useMemo(() => {
     return filteredStaffList.map((staff) => {
-      let userTasks = departmentScopedTasks.filter((t) => t.assigned_to === staff.id);
+      let userTasks = departmentScopedTasks.filter((t) => isTaskAssignedToStaff(t, staff.id, staff));
 
       // Apply priority filter if set
       if (priorityFilter !== 'ALL') {
@@ -318,7 +319,7 @@ export const NotionTableView: React.FC<NotionTableViewProps> = ({
 
   // Unassigned tasks in current scope
   const unassignedTasks = useMemo(() => {
-    let unassigned = departmentScopedTasks.filter((t) => !t.assigned_to);
+    let unassigned = departmentScopedTasks.filter((t) => !t.assigned_to && parseCoAssignedTeam(t.description).team.length === 0);
 
     if (priorityFilter !== 'ALL') {
       unassigned = unassigned.filter((t) => t.priority === priorityFilter);
@@ -360,15 +361,11 @@ export const NotionTableView: React.FC<NotionTableViewProps> = ({
         return t.priority === 'URGENT' || t.priority === 'HIGH' || (t.due_date && t.due_date < todayStr);
       });
     } else if (workloadFilter === 'HEAVY') {
-      const heavyStaffIds = new Set(
-        allStaffWorkloadRows.filter((r) => r.activeCount >= 4).map((r) => r.staff.id)
-      );
-      list = list.filter((t) => t.assigned_to && heavyStaffIds.has(t.assigned_to));
+      const heavyStaffIds = allStaffWorkloadRows.filter((r) => r.activeCount >= 4).map((r) => r.staff);
+      list = list.filter((t) => heavyStaffIds.some((s) => isTaskAssignedToStaff(t, s.id, s)));
     } else if (workloadFilter === 'AVAILABLE') {
-      const availableStaffIds = new Set(
-        allStaffWorkloadRows.filter((r) => r.activeCount === 0).map((r) => r.staff.id)
-      );
-      list = list.filter((t) => !t.assigned_to || availableStaffIds.has(t.assigned_to));
+      const availableStaff = allStaffWorkloadRows.filter((r) => r.activeCount === 0).map((r) => r.staff);
+      list = list.filter((t) => (!t.assigned_to && parseCoAssignedTeam(t.description).team.length === 0) || availableStaff.some((s) => isTaskAssignedToStaff(t, s.id, s)));
     }
 
     // Search filter

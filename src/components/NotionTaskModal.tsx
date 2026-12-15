@@ -463,13 +463,28 @@ export const NotionTaskModal: React.FC<NotionTaskModalProps> = ({
       const currentStaffName = task.assigned_to_name || 'Unassigned';
       const currentStaffEmail = task.assigned_to_email || '';
 
-      const updatedTeamMap = new Map<string, { deptName: string; staffName: string; staffEmail?: string }>();
+      const updatedTeamMap = new Map<
+        string,
+        {
+          deptName: string;
+          deptCode?: string;
+          departmentId?: number | string | null;
+          staffName: string;
+          staffEmail?: string;
+          staffId?: number | string | null;
+          assignedToId?: number | string | null;
+        }
+      >();
 
-      // Seed with current task
+      // Seed with current primary task assignee
       updatedTeamMap.set(`${currentDeptName}::${currentStaffName}`, {
         deptName: currentDeptName,
+        deptCode: currentDeptObj?.code || task.department_code || '',
+        departmentId: task.department ?? null,
         staffName: currentStaffName,
         staffEmail: currentStaffEmail,
+        staffId: task.assigned_to ?? null,
+        assignedToId: task.assigned_to ?? null,
       });
 
       // Add existing team members
@@ -477,11 +492,16 @@ export const NotionTaskModal: React.FC<NotionTaskModalProps> = ({
         updatedTeamMap.set(`${m.deptName}::${m.staffName}`, m);
       }
 
-      // Add the newly co-assigned target
+      // Add the newly co-assigned target with full numeric user & dept IDs so isolation queries include them
+      const targetStaffIdNum = assignedUser?.id ?? (coAssignStaffId ? Number(coAssignStaffId) : null);
       updatedTeamMap.set(`${targetDeptName}::${targetStaffName}`, {
         deptName: targetDeptName,
+        deptCode: targetDeptObj?.code || '',
+        departmentId: Number(coAssignDeptId),
         staffName: targetStaffName,
         staffEmail: targetStaffEmail,
+        staffId: targetStaffIdNum,
+        assignedToId: targetStaffIdNum,
       });
 
       const updatedTeamList = Array.from(updatedTeamMap.values());
@@ -496,6 +516,11 @@ export const NotionTaskModal: React.FC<NotionTaskModalProps> = ({
 
       // 1. Update current task with the updated team list (Single unified task)
       await api.updateTask(task.id, { description: updatedDescription });
+
+      // 2. Dispatch assignment email/notification so the co-assignee receives notification & sees the task
+      if (targetStaffIdNum) {
+        api.sendTaskAssignmentEmail(task.id).catch(() => {});
+      }
 
       // 2. Post audit comment on current task
       try {

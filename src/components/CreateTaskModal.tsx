@@ -346,14 +346,17 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
           );
           const staffName = staffObj ? staffObj.full_name || staffObj.username : 'Unassigned (Queue)';
           const staffEmail = staffObj?.email || '';
+          const assignedNum = target.assigned_to ? Number(target.assigned_to) : null;
+          const deptNum = target.department ? Number(target.department) : null;
           return {
             index: idx + 1,
             deptName,
             deptCode,
-            departmentId: target.department,
+            departmentId: deptNum ?? target.department,
             staffName,
             staffEmail,
-            staffId: target.assigned_to,
+            staffId: assignedNum ?? target.assigned_to,
+            assignedToId: assignedNum ?? target.assigned_to,
           };
         });
 
@@ -382,7 +385,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
             (s) => String(s.id) === String(target.assigned_to)
           );
           return {
-            id: target.assigned_to,
+            id: target.assigned_to ? Number(target.assigned_to) : target.assigned_to,
             name: staffObj ? staffObj.full_name || staffObj.username : 'Team Member',
             email: staffObj?.email || '',
             deptName: deptObj ? deptObj.name : '',
@@ -418,7 +421,9 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
 
       // Create EXACTLY ONE unified task with the primary department and primary assignee
       const primaryTarget = validAssignments[0];
-      const isGmOwn = itemType === 'GM_TASK' || (isGM && primaryTarget.assigned_to === String(currentUserId));
+      const isGmOwn =
+        itemType === 'GM_TASK' ||
+        (isGM && validAssignments.length === 1 && primaryTarget.assigned_to === String(currentUserId));
 
       const payload: any = {
         title: finalTitle,

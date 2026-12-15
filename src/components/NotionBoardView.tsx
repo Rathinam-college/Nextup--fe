@@ -200,10 +200,14 @@ export const NotionBoardView: React.FC<NotionBoardViewProps> = ({
     // GM privacy filter
     list = list.filter((t) => {
       if (!isGM) {
-        if (t.is_gm_own_task || t.department_code === 'GM') return false;
-        const assignee = staffList?.find((s) => s.id === t.assigned_to);
-        if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
-          return false;
+        if (t.is_gm_own_task) return false;
+        const { team } = parseCoAssignedTeam(t.description);
+        if (team.length === 0) {
+          if (t.department_code === 'GM') return false;
+          const assignee = staffList?.find((s) => s.id === t.assigned_to);
+          if (assignee && (assignee.role === 'GENERAL_MANAGER' || assignee.role === 'SUPER_ADMIN')) {
+            return false;
+          }
         }
       }
       return true;
@@ -249,7 +253,11 @@ export const NotionBoardView: React.FC<NotionBoardViewProps> = ({
         const descMatch = (t.description || '').toLowerCase().includes(q);
         const deptMatch = (t.department_name || t.department_code || '').toLowerCase().includes(q);
         const assigneeMatch = (t.assigned_to_name || '').toLowerCase().includes(q);
-        return idMatch || titleMatch || descMatch || deptMatch || assigneeMatch;
+        const { team } = parseCoAssignedTeam(t.description);
+        const coAssigneeMatch = team.some(
+          (m) => m.staffName.toLowerCase().includes(q) || (m.deptName && m.deptName.toLowerCase().includes(q))
+        );
+        return idMatch || titleMatch || descMatch || deptMatch || assigneeMatch || coAssigneeMatch;
       });
     }
 
