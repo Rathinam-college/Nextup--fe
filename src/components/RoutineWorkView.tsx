@@ -36,6 +36,8 @@ import {
   TrendingUp,
   FileSpreadsheet,
   Hash,
+  Table as TableIcon,
+  LayoutList,
 } from 'lucide-react';
 import { printRoutineWorkReport } from '../utils/printReportUtils';
 
@@ -95,8 +97,8 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
   const isDeptManager = currentUser?.role === 'DEPT_MANAGER';
   const isStaff = currentUser?.role === 'STAFF';
 
-  // Active frequency tab: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'ALL'
-  const [activeFrequency, setActiveFrequency] = useState<string>('DAILY');
+  // Active frequency tab: 'ALL' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY'
+  const [activeFrequency, setActiveFrequency] = useState<string>('ALL');
 
   // Department Filter with internal / external synchronization
   const defaultDeptFilter = isGM
@@ -123,10 +125,12 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
   }, [selectedDeptIdProp, isGM]);
 
   // Filters
+  const [viewMode, setViewMode] = useState<'TABLE' | 'CARDS'>('TABLE');
   const [staffFilter, setStaffFilter] = useState<number | 'ALL'>('ALL');
   const [onlyMyTasks, setOnlyMyTasks] = useState<boolean>(false);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'COMPLETED'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Page Tab Mode: 'CHECKLIST' vs 'REPORT'
   const [pageTab, setPageTab] = useState<'CHECKLIST' | 'REPORT'>(() => {
@@ -159,25 +163,77 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
-  // Load from DB tables via API
+  // Load from DB tables via API & migrate any legacy cached unsaved items
   const loadRoutineData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setErrorNotice(null);
 
     try {
-      const [fetchedItems, fetchedLogs] = await Promise.all([
+      const [fetchedItemsRaw, fetchedLogs] = await Promise.all([
         api.getRoutineItems().catch(() => null),
         api.getRoutineLogs().catch(() => null),
       ]);
 
-      if (fetchedItems && Array.isArray(fetchedItems)) {
-        setItems(fetchedItems);
+      let finalItems = fetchedItemsRaw;
+
+      // Recover & migrate any legacy client-only routine_... entries from browser localStorage into PostgreSQL
+      if (finalItems && Array.isArray(finalItems)) {
+        const legacyKeys = [LOCAL_STORAGE_BACKUP_KEY, 'nextup_routine_work_items_v2'];
+        const existingSignatures = new Set(
+          finalItems.map((it) => `${String(it.title || '').trim().toLowerCase()}|${it.frequency}`)
+        );
+        let migratedAny = false;
+
+        for (const key of legacyKeys) {
+          try {
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) continue;
+
+            for (const oldItem of parsed) {
+              if (!oldItem || !oldItem.title || !String(oldItem.id || '').startsWith('routine_')) continue;
+              const sig = `${String(oldItem.title).trim().toLowerCase()}|${oldItem.frequency || 'DAILY'}`;
+              if (existingSignatures.has(sig)) continue;
+
+              const created = await api
+                .createRoutineItem({
+                  title: String(oldItem.title).trim(),
+                  description: String(oldItem.description || '').trim(),
+                  frequency: oldItem.frequency || 'DAILY',
+                  department: oldItem.department ? Number(oldItem.department) : (currentUser?.department ? Number(currentUser.department) : null),
+                  assigned_to: oldItem.assigned_to ? Number(oldItem.assigned_to) : null,
+                  priority: oldItem.priority || 'MEDIUM',
+                  target_time: String(oldItem.target_time || '').trim(),
+                  target_count: oldItem.target_count ? Number(oldItem.target_count) : 0,
+                  unit: String(oldItem.unit || '').trim(),
+                  is_active: true,
+                })
+                .catch(() => null);
+
+              if (created) {
+                existingSignatures.add(sig);
+                migratedAny = true;
+              }
+            }
+          } catch {}
+        }
+
+        if (migratedAny) {
+          const refreshed = await api.getRoutineItems().catch(() => null);
+          if (refreshed && Array.isArray(refreshed)) {
+            finalItems = refreshed;
+          }
+        }
+
+        setItems(finalItems);
         try {
-          localStorage.setItem(LOCAL_STORAGE_BACKUP_KEY, JSON.stringify(fetchedItems));
+          localStorage.setItem(LOCAL_STORAGE_BACKUP_KEY, JSON.stringify(finalItems));
+          localStorage.removeItem('nextup_routine_work_items_v2');
         } catch {}
       } else {
-        // Fallback to cache if server is offline
+        setErrorNotice('Unable to reach database server. Showing locally cached checklist items.');
         try {
           const cached = localStorage.getItem(LOCAL_STORAGE_BACKUP_KEY);
           if (cached) setItems(JSON.parse(cached));
@@ -197,7 +253,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
       }
     } catch (err: any) {
       console.warn('Routine API call:', err);
-      // Read local cache if network/API temporarily unavailable
+      setErrorNotice(err?.message || 'Could not sync routine checklists from database.');
       try {
         const cached = localStorage.getItem(LOCAL_STORAGE_BACKUP_KEY);
         if (cached) setItems(JSON.parse(cached));
@@ -206,7 +262,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [currentUser?.department]);
 
   useEffect(() => {
     loadRoutineData();
@@ -378,6 +434,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
   // Open Create Modal
   const handleOpenCreateModal = (freq: RoutineFrequency = 'DAILY') => {
     setEditingItem(null);
+    setFormError(null);
     setFormTitle('');
     setFormDesc('');
     setFormFrequency(freq);
@@ -389,7 +446,6 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     if (isStaff) {
       setFormAssignee(currentUser.id);
     } else {
-      // Only assign currentUser if currentUser belongs to chosenDept, else pick first staff of that department or leave empty
       const deptStaff = staffList?.filter((s) => chosenDept && Number(s.department) === Number(chosenDept));
       const isUserInDept = currentUser.department && Number(currentUser.department) === Number(chosenDept);
       if (isUserInDept) {
@@ -419,6 +475,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
   // Open Edit Modal
   const handleOpenEditModal = (item: RoutineWorkItem) => {
     setEditingItem(item);
+    setFormError(null);
     setFormTitle(item.title);
     setFormDesc(item.description || '');
     setFormFrequency(item.frequency);
@@ -431,20 +488,19 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     setIsModalOpen(true);
   };
 
-  // Save Modal -> Save in DB table
+  // Save Modal -> Strictly persist in PostgreSQL DB table
   const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim()) return;
 
     setSavingItem(true);
-    const deptObj = departments.find((d) => d.id === Number(formDept));
-    const staffObj = staffList?.find((s) => s.id === Number(formAssignee));
+    setFormError(null);
 
     const payload: Partial<RoutineWorkItem> = {
       title: formTitle.trim(),
       description: formDesc.trim(),
       frequency: formFrequency,
-      department: formDept ? Number(formDept) : null,
+      department: formDept ? Number(formDept) : (currentUser.department ? Number(currentUser.department) : null),
       assigned_to: formAssignee ? Number(formAssignee) : null,
       priority: formPriority,
       target_time: formTargetTime.trim(),
@@ -454,46 +510,28 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     };
 
     try {
+      let updatedItemsList: RoutineWorkItem[] = [];
       if (editingItem) {
-        // Update in DB
-        const updated = await api.updateRoutineItem(editingItem.id, payload).catch(() => null);
-        const savedItem: RoutineWorkItem = updated || {
-          ...editingItem,
-          ...payload,
-          department_name: deptObj?.name || editingItem.department_name,
-          department_code: deptObj?.code || editingItem.department_code,
-          assigned_to_name: staffObj?.full_name || editingItem.assigned_to_name,
-          updated_at: new Date().toISOString(),
-        };
-        setItems((prev) => prev.map((i) => (String(i.id) === String(editingItem.id) ? savedItem : i)));
+        const isLegacyLocal = String(editingItem.id).startsWith('routine_');
+        const saved = isLegacyLocal
+          ? await api.createRoutineItem(payload)
+          : await api.updateRoutineItem(editingItem.id, payload);
+        updatedItemsList = items.map((i) => (String(i.id) === String(editingItem.id) ? saved : i));
       } else {
-        // Create in DB
-        const created = await api.createRoutineItem(payload).catch(() => null);
-        const newItem: RoutineWorkItem = created || {
-          id: `routine_${Date.now()}`,
-          title: formTitle.trim(),
-          description: formDesc.trim(),
-          frequency: formFrequency,
-          department: formDept ? Number(formDept) : null,
-          department_name: deptObj?.name,
-          department_code: deptObj?.code,
-          assigned_to: formAssignee ? Number(formAssignee) : null,
-          assigned_to_name: staffObj?.full_name,
-          created_by: currentUser.id,
-          created_by_name: currentUser.full_name || currentUser.username,
-          priority: formPriority,
-          target_time: formTargetTime.trim(),
-          target_count: formTargetCount ? Number(formTargetCount) : 0,
-          unit: formUnit.trim(),
-          is_active: true,
-          created_at: new Date().toISOString(),
-        };
-        setItems((prev) => [newItem, ...prev]);
+        const created = await api.createRoutineItem(payload);
+        updatedItemsList = [created, ...items];
+        if (activeFrequency !== 'ALL' && created.frequency && created.frequency !== activeFrequency) {
+          setActiveFrequency(created.frequency);
+        }
       }
 
+      setItems(updatedItemsList);
+      try {
+        localStorage.setItem(LOCAL_STORAGE_BACKUP_KEY, JSON.stringify(updatedItemsList));
+      } catch {}
       setIsModalOpen(false);
     } catch (err: any) {
-      alert(`Failed to save routine checklist item: ${err.message}`);
+      setFormError(err?.message || 'Failed to save checklist item to database. Please try again.');
     } finally {
       setSavingItem(false);
     }
@@ -505,14 +543,20 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
       return;
     }
 
-    // Optimistic removal
-    setItems((prev) => prev.filter((i) => String(i.id) !== String(id)));
-    setLogs((prev) => prev.filter((l) => String(l.item_id || (l as any).item) !== String(id)));
-
     try {
-      await api.deleteRoutineItem(id);
+      if (!String(id).startsWith('routine_')) {
+        await api.deleteRoutineItem(id);
+      }
+      const remainingItems = items.filter((i) => String(i.id) !== String(id));
+      const remainingLogs = logs.filter((l) => String(l.item_id || (l as any).item) !== String(id));
+      setItems(remainingItems);
+      setLogs(remainingLogs);
+      try {
+        localStorage.setItem(LOCAL_STORAGE_BACKUP_KEY, JSON.stringify(remainingItems));
+        localStorage.setItem(LOCAL_STORAGE_LOGS_KEY, JSON.stringify(remainingLogs));
+      } catch {}
     } catch (err: any) {
-      console.warn('Delete in DB failed, updated locally:', err);
+      alert(`Could not delete checklist item: ${err?.message || 'Permission denied or server error.'}`);
     }
   };
 
@@ -623,7 +667,6 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
   // Toolbar staff list, scoped to active department filter
   const toolbarStaffList = useMemo(() => {
     if (!staffList || staffList.length === 0) return [];
-    if (isStaff) return [];
     if (!isGM && currentUser?.department) {
       return staffList.filter((s) => Number(s.department) === Number(currentUser.department));
     }
@@ -634,7 +677,22 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
       const hasItem = items.some((i) => isItemInDept(i, activeDeptFilter, selectedDeptObj?.name) && Number(i.assigned_to) === Number(s.id));
       return hasItem;
     });
-  }, [staffList, activeDeptFilter, selectedDeptObj, items, isItemInDept, isGM, isStaff, currentUser?.department]);
+  }, [staffList, activeDeptFilter, selectedDeptObj, items, isItemInDept, isGM, currentUser?.department]);
+
+  // Helper: check if non-GM user can access routine item (same department OR assigned OR created by user)
+  const canUserViewItem = useCallback(
+    (item: RoutineWorkItem): boolean => {
+      if (isGM) return true;
+      const uid = Number(currentUser?.id);
+      const isAssigned = item.assigned_to != null && Number(item.assigned_to) === uid;
+      const isCreator = item.created_by != null && Number(item.created_by) === uid;
+      if (currentUser?.department) {
+        return isItemInDept(item, Number(currentUser.department)) || isAssigned || isCreator;
+      }
+      return isAssigned || isCreator;
+    },
+    [isGM, currentUser?.id, currentUser?.department, isItemInDept]
+  );
 
   // Computed Scoped Items
   const filteredItems = useMemo(() => {
@@ -644,26 +702,18 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
         return false;
       }
 
-      // STRICT ISOLATION:
-      // Staff members strictly and ONLY see checklist items assigned to them
-      if (isStaff) {
-        if (Number(item.assigned_to) !== Number(currentUser?.id)) {
-          return false;
-        }
-      } else if (!isGM && currentUser?.department) {
-        // Dept Manager: only their department
-        if (!isItemInDept(item, Number(currentUser.department))) {
-          return false;
-        }
+      // Role & Department Visibility:
+      // GM/Admin see all departments (filtered by activeDeptFilter); non-GM see their dept + assigned/created items.
+      if (!isGM) {
+        if (!canUserViewItem(item)) return false;
       } else if (activeDeptFilter !== 'ALL') {
-        // GM with dept filter
         if (!isItemInDept(item, activeDeptFilter, selectedDeptObj?.name)) {
           return false;
         }
       }
 
-      // Staff Filter (for GM or Dept Manager)
-      if (!isStaff && staffFilter !== 'ALL') {
+      // Staff Filter
+      if (staffFilter !== 'ALL') {
         if (Number(item.assigned_to) !== Number(staffFilter)) return false;
       }
 
@@ -686,20 +736,19 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
         const matchDesc = (item.description || '').toLowerCase().includes(q);
         const matchDept = (item.department_name || item.department_code || '').toLowerCase().includes(q);
         const matchStaff = (item.assigned_to_name || '').toLowerCase().includes(q);
-        if (!matchTitle && !matchDesc && !matchDept && !matchStaff) return false;
+        const matchCreator = (item.created_by_name || '').toLowerCase().includes(q);
+        if (!matchTitle && !matchDesc && !matchDept && !matchStaff && !matchCreator) return false;
       }
 
       return true;
     });
-  }, [items, logs, activeFrequency, activeDeptFilter, selectedDeptObj, staffFilter, onlyMyTasks, statusFilter, searchQuery, currentUser, isGM, isStaff, isItemInDept]);
+  }, [items, logs, activeFrequency, activeDeptFilter, selectedDeptObj, staffFilter, onlyMyTasks, statusFilter, searchQuery, currentUser?.id, isGM, canUserViewItem, isItemInDept]);
 
   // Frequency-wise completion stats (Scoped dynamically to role & active department)
   const stats = useMemo(() => {
     let scoped = items;
-    if (isStaff) {
-      scoped = items.filter((i) => Number(i.assigned_to) === Number(currentUser?.id));
-    } else if (!isGM && currentUser?.department) {
-      scoped = items.filter((i) => isItemInDept(i, Number(currentUser.department)));
+    if (!isGM) {
+      scoped = items.filter((i) => canUserViewItem(i));
     } else if (activeDeptFilter !== 'ALL') {
       scoped = items.filter((i) => isItemInDept(i, activeDeptFilter, selectedDeptObj?.name));
     }
@@ -785,16 +834,16 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
     return logs.filter((log) => {
       const item = items.find((i) => String(i.id) === String(log.item_id || (log as any).item));
 
-      // Strict Role Isolation:
-      if (isStaff) {
-        const assignedTo = item?.assigned_to;
-        const completedBy = log.completed_by_id || log.completed_by;
-        if (Number(assignedTo) !== Number(currentUser?.id) && Number(completedBy) !== Number(currentUser?.id)) {
-          return false;
-        }
-      } else if (!isGM && currentUser?.department) {
+      // Department & Role Visibility:
+      if (!isGM) {
         const deptId = log.department_id || item?.department_id || item?.department;
-        if (Number(deptId) !== Number(currentUser.department)) {
+        const assignedTo = item?.assigned_to;
+        const createdBy = item?.created_by;
+        const completedBy = log.completed_by_id || log.completed_by;
+        const uid = Number(currentUser?.id);
+        const inDept = currentUser?.department && deptId != null && Number(deptId) === Number(currentUser.department);
+        const isInvolved = Number(assignedTo) === uid || Number(createdBy) === uid || Number(completedBy) === uid;
+        if (!inDept && !isInvolved) {
           return false;
         }
       }
@@ -1168,6 +1217,35 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
           )}
         </div>
       </div>
+
+      {errorNotice && (
+        <div
+          style={{
+            marginBottom: '14px',
+            padding: '10px 14px',
+            borderRadius: '10px',
+            background: 'rgba(245, 158, 11, 0.1)',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            color: '#b45309',
+            fontSize: '12.5px',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+          }}
+        >
+          <span>⚠️ {errorNotice}</span>
+          <button
+            type="button"
+            onClick={() => loadRoutineData(true)}
+            className="notion-btn notion-btn-bordered"
+            style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '6px' }}
+          >
+            Retry Sync
+          </button>
+        </div>
+      )}
 
       {pageTab === 'CHECKLIST' ? (
         <>
@@ -1664,30 +1742,28 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
         >
           {/* Left: Department & Staff */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {/* Assigned to Me (Hidden for Staff since staff only see their own tasks) */}
-            {!isStaff && (
-              <button
-                type="button"
-                onClick={() => setOnlyMyTasks(!onlyMyTasks)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '5px 12px',
-                  borderRadius: '8px',
-                  fontSize: '11.5px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  background: onlyMyTasks ? 'linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%)' : 'var(--notion-card)',
-                  color: onlyMyTasks ? '#ffffff' : 'var(--notion-text)',
-                  border: onlyMyTasks ? '1px solid transparent' : '1px solid var(--notion-border)',
-                  boxShadow: onlyMyTasks ? '0 2px 6px rgba(79, 70, 229, 0.28)' : 'var(--notion-shadow-sm)',
-                }}
-              >
-                <CheckCircle2 size={13} />
-                <span>Assigned to Me</span>
-              </button>
-            )}
+            {/* Assigned to Me Toggle */}
+            <button
+              type="button"
+              onClick={() => setOnlyMyTasks(!onlyMyTasks)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 12px',
+                borderRadius: '8px',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: onlyMyTasks ? 'linear-gradient(135deg, #4f46e5 0%, #3b82f6 100%)' : 'var(--notion-card)',
+                color: onlyMyTasks ? '#ffffff' : 'var(--notion-text)',
+                border: onlyMyTasks ? '1px solid transparent' : '1px solid var(--notion-border)',
+                boxShadow: onlyMyTasks ? '0 2px 6px rgba(79, 70, 229, 0.28)' : 'var(--notion-shadow-sm)',
+              }}
+            >
+              <CheckCircle2 size={13} />
+              <span>Assigned to Me</span>
+            </button>
 
             {/* Department Dropdown (Admin / GM Only) */}
             {isGM && (
@@ -1741,8 +1817,8 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
               </div>
             )}
 
-            {/* Staff Dropdown (Hidden for Staff since staff only see their own tasks) */}
-            {!isStaff && toolbarStaffList && toolbarStaffList.length > 0 && (
+            {/* Staff Dropdown */}
+            {toolbarStaffList && toolbarStaffList.length > 0 && (
               <div
                 style={{
                   display: 'flex',
@@ -1842,43 +1918,100 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
             )}
           </div>
 
-          {/* Right: Search */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '5px 10px',
-              background: 'var(--notion-item-bg)',
-              border: '1px solid var(--notion-border)',
-              borderRadius: '8px',
-              width: '210px',
-            }}
-          >
-            <Search size={12} style={{ color: 'var(--notion-text-muted)' }} />
-            <input
-              type="text"
-              placeholder="Search checklist or SOP..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+          {/* Right: View Switcher (Table / Cards) & Search */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div
               style={{
-                border: 'none',
-                outline: 'none',
-                background: 'transparent',
-                fontSize: '11.5px',
-                width: '100%',
-                color: 'var(--notion-text)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '2px',
+                padding: '2px',
+                borderRadius: '8px',
+                background: 'var(--notion-item-bg)',
+                border: '1px solid var(--notion-border)',
               }}
-            />
-            {searchQuery && (
+            >
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--notion-text-muted)', padding: 0 }}
+                onClick={() => setViewMode('TABLE')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 9px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: viewMode === 'TABLE' ? 'var(--notion-card)' : 'transparent',
+                  color: viewMode === 'TABLE' ? 'var(--notion-blue)' : 'var(--notion-text-muted)',
+                  fontSize: '11px',
+                  fontWeight: viewMode === 'TABLE' ? 800 : 600,
+                  cursor: 'pointer',
+                  boxShadow: viewMode === 'TABLE' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                }}
               >
-                ✕
+                <TableIcon size={12} />
+                <span>Table</span>
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setViewMode('CARDS')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 9px',
+                  borderRadius: '6px',
+                  border: 'none',
+                  background: viewMode === 'CARDS' ? 'var(--notion-card)' : 'transparent',
+                  color: viewMode === 'CARDS' ? 'var(--notion-blue)' : 'var(--notion-text-muted)',
+                  fontSize: '11px',
+                  fontWeight: viewMode === 'CARDS' ? 800 : 600,
+                  cursor: 'pointer',
+                  boxShadow: viewMode === 'CARDS' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none',
+                }}
+              >
+                <LayoutList size={12} />
+                <span>Cards</span>
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 10px',
+                background: 'var(--notion-item-bg)',
+                border: '1px solid var(--notion-border)',
+                borderRadius: '8px',
+                width: '210px',
+              }}
+            >
+              <Search size={12} style={{ color: 'var(--notion-text-muted)' }} />
+              <input
+                type="text"
+                placeholder="Search checklist or SOP..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{
+                  border: 'none',
+                  outline: 'none',
+                  background: 'transparent',
+                  fontSize: '11.5px',
+                  width: '100%',
+                  color: 'var(--notion-text)',
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--notion-text-muted)', padding: 0 }}
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1932,6 +2065,209 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                 </button>
               )}
             </div>
+          </div>
+        ) : viewMode === 'TABLE' ? (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12.5px' }}>
+              <thead>
+                <tr style={{ background: 'var(--notion-item-bg)', borderBottom: '1px solid var(--notion-border)' }}>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', width: '44px', textAlign: 'center' }}>DONE</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', minWidth: '250px' }}>ROUTINE CHECKLIST &amp; SOP</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', whiteSpace: 'nowrap' }}>CYCLE</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', whiteSpace: 'nowrap' }}>DEPARTMENT</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', whiteSpace: 'nowrap' }}>ASSIGNED / CREATOR</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', whiteSpace: 'nowrap' }}>SCHEDULE &amp; GOAL</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', whiteSpace: 'nowrap' }}>PRIORITY</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', whiteSpace: 'nowrap' }}>CYCLE STATUS</th>
+                  <th style={{ padding: '11px 12px', fontWeight: 800, color: 'var(--notion-text-dim)', fontSize: '11px', textAlign: 'center', whiteSpace: 'nowrap' }}>ACTIONS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredItems.map((item) => {
+                  const { completed, log } = isItemCompletedCurrentCycle(item);
+                  const isExpanded = Boolean(expandedItems[String(item.id)]);
+                  const recordedCount = log?.count ?? item.last_completed_count;
+
+                  return (
+                    <React.Fragment key={item.id}>
+                      <tr
+                        style={{
+                          borderBottom: '1px solid var(--notion-border-subtle)',
+                          background: completed ? 'rgba(240, 253, 244, 0.55)' : 'transparent',
+                          transition: 'background 0.15s ease',
+                        }}
+                      >
+                        <td style={{ padding: '11px 12px', textAlign: 'center', verticalAlign: 'top' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleClickItemCheckbox(item)}
+                            style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px' }}
+                            title={completed ? 'Completed. Click to update count or undo.' : 'Mark checklist completed'}
+                          >
+                            {completed ? <CheckCircle2 size={19} style={{ color: '#10b981' }} /> : <Circle size={19} style={{ color: '#94a3b8' }} />}
+                          </button>
+                        </td>
+
+                        <td style={{ padding: '11px 12px', verticalAlign: 'top' }}>
+                          <div
+                            style={{
+                              fontSize: '13px',
+                              fontWeight: 700,
+                              color: completed ? 'var(--notion-text-dim)' : 'var(--notion-text)',
+                              textDecoration: completed ? 'line-through' : 'none',
+                            }}
+                          >
+                            {item.title}
+                          </div>
+                          {item.description && (
+                            <button
+                              type="button"
+                              onClick={() => toggleExpand(item.id)}
+                              style={{
+                                marginTop: '4px',
+                                background: 'none',
+                                border: 'none',
+                                padding: 0,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                fontSize: '11px',
+                                color: 'var(--notion-blue)',
+                                fontWeight: 600,
+                              }}
+                            >
+                              {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                              <span>{isExpanded ? 'Hide SOP' : 'View SOP'}</span>
+                            </button>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                          {getFrequencyBadge(item.frequency)}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                          {item.department_name || item.department_code ? (
+                            <span
+                              className="notion-tag tag-purple"
+                              style={{ fontSize: '10.5px', cursor: isGM ? 'pointer' : 'default' }}
+                              onClick={() => {
+                                if (isGM && item.department) handleSelectDept(item.department);
+                              }}
+                            >
+                              🏢 {item.department_name || item.department_code}
+                            </span>
+                          ) : (
+                            <span style={{ color: 'var(--notion-text-dim)', fontSize: '11px' }}>General</span>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--notion-text)' }}>
+                            {item.assigned_to_name || 'Department Team'}
+                          </div>
+                          {item.created_by_name && (
+                            <div style={{ fontSize: '10.5px', color: 'var(--notion-text-dim)' }}>
+                              By: {item.created_by_name}
+                            </div>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                          <div style={{ fontSize: '11.5px', color: 'var(--notion-text)' }}>
+                            {item.target_time || 'Scheduled'}
+                          </div>
+                          {item.target_count && item.target_count > 0 ? (
+                            <div style={{ fontSize: '10.5px', color: '#2563eb', fontWeight: 700, marginTop: '2px' }}>
+                              🎯 {item.target_count} {item.unit || 'units'}
+                            </div>
+                          ) : null}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                          {getPriorityBadge(item.priority)}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', verticalAlign: 'top' }}>
+                          {completed ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <span style={{ fontSize: '11px', fontWeight: 700, color: '#059669' }}>
+                                ✓ {log?.completed_by_name || item.last_completed_by_name || 'Done'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenUpdateCount(item)}
+                                style={{
+                                  background: '#ecfdf5',
+                                  border: '1px solid #a7f3d0',
+                                  color: '#047857',
+                                  padding: '1px 7px',
+                                  borderRadius: '5px',
+                                  fontSize: '10.5px',
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                  width: 'fit-content',
+                                }}
+                              >
+                                Count: {recordedCount ?? 1} {item.unit || ''}
+                              </button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#d97706' }}>⏳ Pending</span>
+                          )}
+                        </td>
+
+                        <td style={{ padding: '11px 12px', textAlign: 'center', whiteSpace: 'nowrap', verticalAlign: 'top' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleLogIssueAsTask(item)}
+                              className="notion-btn notion-btn-bordered"
+                              style={{ fontSize: '10.5px', padding: '3px 7px', borderRadius: '6px', color: '#d97706', borderColor: 'rgba(245, 158, 11, 0.4)' }}
+                              title="Convert defect into Action Task"
+                            >
+                              <AlertTriangle size={11} />
+                            </button>
+                            {(isGM || isDeptManager || Number(item.created_by) === Number(currentUser.id) || isItemInDept(item, Number(currentUser.department))) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditModal(item)}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--notion-text-muted)', padding: '4px' }}
+                                title="Edit checklist item"
+                              >
+                                <Edit size={13} />
+                              </button>
+                            )}
+                            {(isGM || isDeptManager || Number(item.created_by) === Number(currentUser.id)) && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteItem(item.id)}
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: '4px' }}
+                                title="Delete checklist item from database"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded && item.description && (
+                        <tr style={{ background: 'var(--notion-item-bg)', borderBottom: '1px solid var(--notion-border-subtle)' }}>
+                          <td />
+                          <td colSpan={8} style={{ padding: '8px 14px' }}>
+                            <div style={{ fontSize: '12px', color: 'var(--notion-text)', lineHeight: 1.5, borderLeft: '3px solid var(--notion-blue)', paddingLeft: '10px' }}>
+                              <strong>SOP Procedure:</strong> {item.description}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           filteredItems.map((item) => {
@@ -2026,7 +2362,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                           </span>
                         )}
 
-                        {item.assigned_to_name && (
+                        {item.assigned_to_name ? (
                           <span
                             style={{
                               display: 'inline-flex',
@@ -2038,6 +2374,19 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                           >
                             <UserIcon size={11} />
                             {item.assigned_to_name}
+                          </span>
+                        ) : (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              color: 'var(--notion-text-muted)',
+                            }}
+                          >
+                            <Users size={11} />
+                            Department Team
                           </span>
                         )}
                       </div>
@@ -2748,7 +3097,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                           {/* Item Title */}
                           <td style={{ padding: '10px 14px' }}>
                             <div style={{ fontWeight: 700, color: 'var(--notion-text)' }}>
-                              {log.item_title || item?.title || `Routine #${log.item_id}`}
+                              {log.item_title || item?.title || `Routine #${log.item_id ?? (log as any).item}`}
                             </div>
                             {item?.description && (
                               <div style={{ fontSize: '11px', color: 'var(--notion-text-dim)', maxWidth: '320px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2923,6 +3272,23 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveModal} style={{ padding: '20px' }}>
+              {formError && (
+                <div
+                  style={{
+                    marginBottom: '14px',
+                    padding: '9px 12px',
+                    borderRadius: '8px',
+                    background: 'rgba(239, 68, 68, 0.1)',
+                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                    color: '#dc2626',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  }}
+                >
+                  ⚠️ {formError}
+                </div>
+              )}
+
               {/* Title */}
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '6px', color: 'var(--notion-text)' }}>
@@ -3051,29 +3417,27 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
 
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '6px', color: 'var(--notion-text)' }}>
-                    Assigned Personnel {isStaff ? '(Assigned to you)' : (formDept ? `(${modalAvailableStaff.length})` : '')}
+                    Assigned Personnel {formDept ? `(${modalAvailableStaff.length})` : ''}
                   </label>
                   <select
                     value={String(formAssignee)}
-                    disabled={isStaff}
                     onChange={(e) => setFormAssignee(e.target.value ? Number(e.target.value) : '')}
                     style={{
                       width: '100%',
                       padding: '8px 12px',
                       borderRadius: '8px',
                       border: '1px solid var(--notion-border)',
-                      background: isStaff ? 'rgba(0, 0, 0, 0.04)' : 'var(--notion-item-bg)',
+                      background: 'var(--notion-item-bg)',
                       color: 'var(--notion-text)',
                       fontSize: '12.5px',
                       outline: 'none',
-                      opacity: isStaff ? 0.8 : 1,
-                      cursor: isStaff ? 'not-allowed' : 'pointer',
+                      cursor: 'pointer',
                     }}
                   >
                     <option value="">
                       {modalAvailableStaff.length === 0
-                        ? (formDept ? 'No staff in this department' : 'Select Department first')
-                        : 'Select Staff Member'}
+                        ? (formDept ? 'Entire Department Team (No individual staff assigned)' : 'Select Department first')
+                        : 'Entire Department Team (All Dept Staff)'}
                     </option>
                     {modalAvailableStaff.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -3083,7 +3447,7 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
                   </select>
                   {formDept && modalAvailableStaff.length === 0 && (
                     <span style={{ fontSize: '11px', color: '#f59e0b', marginTop: '4px', display: 'block' }}>
-                      ⚠️ No staff registered in this department directory.
+                      ⚠️ No individual staff registered; visible to department team &amp; GM.
                     </span>
                   )}
                 </div>
