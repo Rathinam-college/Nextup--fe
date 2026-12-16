@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Task, Role, User, Department, Priority, TaskStatus } from '../types';
 import { api } from '../services/api';
 import { useLanguage, getTranslatedStatus, getTranslatedPriority } from '../context/LanguageContext';
-import { getCleanMediaUrl } from '../utils/mediaUrl';
+import { getCleanMediaUrl, isDocumentAttachmentFile, readAttachmentFileAsDataUrl } from '../utils/mediaUrl';
 import { parseCoAssignedTeam } from '../utils/coAssignUtils';
 import { parseMeetingData, buildGoogleCalendarUrl, downloadIcsFile, formatMeetingDisplayTime } from '../utils/meetingUtils';
 import { parseGmDirective } from '../utils/gmDirectiveUtils';
@@ -240,18 +240,11 @@ export const NotionTaskModal: React.FC<NotionTaskModalProps> = ({
     const validFiles: File[] = [];
     for (const file of files) {
       const lowerName = file.name.toLowerCase();
-      const isDoc = file.type === 'application/pdf' ||
-                    lowerName.endsWith('.pdf') ||
-                    lowerName.endsWith('.xlsx') ||
-                    lowerName.endsWith('.xls') ||
-                    lowerName.endsWith('.csv') ||
-                    lowerName.endsWith('.pptx') ||
-                    lowerName.endsWith('.ppt') ||
-                    file.type.includes('presentation') ||
-                    file.type.includes('powerpoint') ||
-                    file.type.includes('spreadsheet') ||
-                    file.type.includes('excel');
-      if (file.type.startsWith('image/') || isDoc) {
+      const isDoc = isDocumentAttachmentFile(file);
+      const isImageFile =
+        file.type.startsWith('image/') ||
+        /\.(jpe?g|png|gif|webp|bmp)$/i.test(lowerName);
+      if (isImageFile || isDoc) {
         validFiles.push(file);
       }
     }
@@ -266,62 +259,8 @@ export const NotionTaskModal: React.FC<NotionTaskModalProps> = ({
       setUploadingImage(true);
       setError(null);
 
-      // Process each file into a data URI (and optimize images)
-      const processFile = (file: File): Promise<string> => {
-        return new Promise((resolve, reject) => {
-          const lowerName = file.name.toLowerCase();
-          const isDoc = file.type === 'application/pdf' ||
-                        lowerName.endsWith('.pdf') ||
-                        lowerName.endsWith('.xlsx') ||
-                        lowerName.endsWith('.xls') ||
-                        lowerName.endsWith('.csv') ||
-                        lowerName.endsWith('.pptx') ||
-                        lowerName.endsWith('.ppt') ||
-                        file.type.includes('presentation') ||
-                        file.type.includes('powerpoint') ||
-                        file.type.includes('spreadsheet') ||
-                        file.type.includes('excel');
-
-          const reader = new FileReader();
-          reader.onerror = () => reject(new Error(`Failed to read file ${file.name}`));
-
-          if (isDoc) {
-            reader.onload = () => {
-              resolve(reader.result as string);
-            };
-            reader.readAsDataURL(file);
-          } else {
-            reader.onload = () => {
-              const img = new window.Image();
-              img.onload = () => {
-                const canvas = document.createElement('canvas');
-                const maxDim = 1400;
-                let width = img.width;
-                let height = img.height;
-                if (width > maxDim || height > maxDim) {
-                  if (width > height) {
-                    height = Math.round((height * maxDim) / width);
-                    width = maxDim;
-                  } else {
-                    width = Math.round((width * maxDim) / height);
-                    height = maxDim;
-                  }
-                }
-                canvas.width = width;
-                canvas.height = height;
-                const ctx = canvas.getContext('2d');
-                const finalBase64 = ctx ? canvas.toDataURL('image/jpeg', 0.8) : (reader.result as string);
-                resolve(finalBase64);
-              };
-              img.onerror = () => resolve(reader.result as string);
-              img.src = reader.result as string;
-            };
-            reader.readAsDataURL(file);
-          }
-        });
-      };
-
-      const dataUris = await Promise.all(validFiles.map(processFile));
+      // Process each file into a data URI (and compress images with drawImage onto white canvas)
+      const dataUris = await Promise.all(validFiles.map((f) => readAttachmentFileAsDataUrl(f, 1400, 0.82)));
 
       // Append new attachments to task attachments
       const updated = await api.addAttachments(task.id, dataUris);

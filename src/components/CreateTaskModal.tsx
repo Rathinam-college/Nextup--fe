@@ -3,6 +3,7 @@ import { Department, User, Role, Priority } from '../types';
 import { api } from '../services/api';
 import { useLanguage } from '../context/LanguageContext';
 import { buildGmDirectiveMetadata, GmDirectiveChannel } from '../utils/gmDirectiveUtils';
+import { readAttachmentFileAsDataUrl } from '../utils/mediaUrl';
 import { X, Plus, AlertCircle, Calendar, Clock, Mail, ShieldAlert, CheckCircle2, UserCheck, Wrench, AlertTriangle, Camera, Star, ShieldCheck, Trash2, UserPlus, Users, Video, Link as LinkIcon, PhoneCall } from 'lucide-react';
 
 interface CreateTaskModalProps {
@@ -1451,61 +1452,15 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                   <input
                     type="file"
                     accept="image/*,application/pdf,.pdf,.xlsx,.xls,.csv,.ppt,.pptx,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (file) {
-                        const lowerName = file.name.toLowerCase();
-                        const isDoc = file.type === 'application/pdf' ||
-                                      lowerName.endsWith('.pdf') ||
-                                      lowerName.endsWith('.xlsx') ||
-                                      lowerName.endsWith('.xls') ||
-                                      lowerName.endsWith('.csv') ||
-                                      lowerName.endsWith('.pptx') ||
-                                      lowerName.endsWith('.ppt') ||
-                                      file.type.includes('presentation') ||
-                                      file.type.includes('powerpoint') ||
-                                      file.type.includes('spreadsheet') ||
-                                      file.type.includes('excel');
-
-                        const reader = new FileReader();
-                        if (isDoc) {
-                          reader.onload = () => {
-                            setAttachedDocName(file.name);
-                            setAttachmentImage(reader.result as string);
-                          };
-                          reader.readAsDataURL(file);
-                        } else {
-                          reader.onload = (event) => {
-                            const img = new window.Image();
-                            img.onload = () => {
-                              const canvas = document.createElement('canvas');
-                              const maxDim = 1200;
-                              let width = img.width;
-                              let height = img.height;
-                              if (width > maxDim || height > maxDim) {
-                                if (width > height) {
-                                  height = Math.round((height * maxDim) / width);
-                                  width = maxDim;
-                                } else {
-                                  width = Math.round((width * maxDim) / height);
-                                  height = maxDim;
-                                }
-                              }
-                              canvas.width = width;
-                              canvas.height = height;
-                              const ctx = canvas.getContext('2d');
-                              if (ctx) {
-                                ctx.drawImage(img, 0, 0, width, height);
-                                setAttachedDocName(file.name);
-                                setAttachmentImage(canvas.toDataURL('image/jpeg', 0.7));
-                              } else {
-                                setAttachedDocName(file.name);
-                                setAttachmentImage(event.target?.result as string);
-                              }
-                            };
-                            img.src = event.target?.result as string;
-                          };
-                          reader.readAsDataURL(file);
+                        try {
+                          const dataUrl = await readAttachmentFileAsDataUrl(file, 1200, 0.78);
+                          setAttachedDocName(file.name);
+                          setAttachmentImage(dataUrl);
+                        } catch (err) {
+                          console.error('Failed to process attachment file:', err);
                         }
                       }
                     }}
