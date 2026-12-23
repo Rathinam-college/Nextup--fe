@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Task, Department, DashboardStats, Role, User } from '../types';
 import { api } from '../services/api';
 import { printTasksTableReport } from '../utils/printReportUtils';
+import { isTaskAssignedToStaff, isTaskInDepartment } from '../utils/taskFilterUtils';
+import { WorkReportsGraphSection } from './WorkReportCharts';
 import {
   BarChart3,
   TrendingUp,
@@ -198,7 +200,7 @@ export const NotionReportsView: React.FC<NotionReportsViewProps> = ({
   // -------------------------------------------------------------
   const deptTasks = useMemo(() => {
     if (!selectedDepartment) return [];
-    return tasks.filter((t) => t.department === selectedDepartment.id);
+    return tasks.filter((t) => isTaskInDepartment(t, selectedDepartment.id, selectedDepartment.name));
   }, [tasks, selectedDepartment]);
 
   const deptTotalTasks = deptTasks.length;
@@ -208,11 +210,19 @@ export const NotionReportsView: React.FC<NotionReportsViewProps> = ({
   const deptTotalHours = deptTasks.reduce((sum, t) => sum + calculateTaskWorkingHours(t), 0);
   const deptAvgHoursPerTicket = deptTotalTasks > 0 ? Math.round((deptTotalHours / deptTotalTasks) * 10) / 10 : 0;
 
-  // Gather all staff belonging to this department OR assigned tasks in this department
+  // Gather all staff belonging to this department OR assigned/co-assigned tasks in this department
   const departmentStaff = useMemo(() => {
     if (!selectedDepartment) return [];
     const directMembers = loadedStaff.filter((u) => u.department === selectedDepartment.id);
-    const assignedUserIds = new Set(deptTasks.map((t) => t.assigned_to).filter((id): id is number => id !== null));
+    const assignedUserIds = new Set<number>();
+    deptTasks.forEach((t) => {
+      if (t.assigned_to) assignedUserIds.add(t.assigned_to);
+      loadedStaff.forEach((u) => {
+        if (isTaskAssignedToStaff(t, u.id, u)) {
+          assignedUserIds.add(u.id);
+        }
+      });
+    });
     const extraAssignees = loadedStaff.filter(
       (u) => assignedUserIds.has(u.id) && !directMembers.some((dm) => dm.id === u.id)
     );
@@ -229,7 +239,7 @@ export const NotionReportsView: React.FC<NotionReportsViewProps> = ({
     if (!selectedDepartment) return [];
 
     let list = departmentStaff.map((user) => {
-      const userTasks = deptTasks.filter((t) => t.assigned_to === user.id);
+      const userTasks = deptTasks.filter((t) => isTaskAssignedToStaff(t, user.id, user));
       const userClosed = userTasks.filter((t) => t.status === 'CLOSED');
       const userActive = userTasks.filter((t) => t.status !== 'CLOSED');
       const totalAssigned = userTasks.length;
@@ -524,6 +534,59 @@ export const NotionReportsView: React.FC<NotionReportsViewProps> = ({
           </div>
         </div>
 
+        {/* Quick Department Switcher Strip across All Work Report Pages */}
+        {departments.length > 1 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              overflowX: 'auto',
+              paddingBottom: '12px',
+              marginBottom: '12px',
+              borderBottom: '1px solid var(--notion-border-subtle)',
+            }}
+          >
+            <button
+              type="button"
+              onClick={handleBackToOverview}
+              className="notion-btn notion-btn-bordered"
+              style={{
+                fontSize: '11.5px',
+                padding: '4px 10px',
+                borderRadius: '9999px',
+                flexShrink: 0,
+                fontWeight: 600,
+              }}
+            >
+              🌐 All Departments
+            </button>
+            {departments.map((d) => {
+              const isCurrent = d.id === selectedDepartment.id;
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => handleSelectDepartment(d)}
+                  className="notion-btn"
+                  style={{
+                    fontSize: '11.5px',
+                    padding: '4px 10px',
+                    borderRadius: '9999px',
+                    flexShrink: 0,
+                    fontWeight: isCurrent ? 700 : 500,
+                    background: isCurrent ? 'var(--notion-blue)' : 'var(--notion-item-bg)',
+                    color: isCurrent ? '#ffffff' : 'var(--notion-text)',
+                    border: isCurrent ? '1px solid var(--notion-blue)' : '1px solid var(--notion-border)',
+                  }}
+                >
+                  {d.code || d.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Department High-Level KPI Metric Cards */}
         <div
           style={{
@@ -613,6 +676,14 @@ export const NotionReportsView: React.FC<NotionReportsViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Interactive Graphs & Analytics for this Department */}
+        <WorkReportsGraphSection
+          scopeLabel={selectedDepartment.name}
+          tasks={deptTasks}
+          staffRows={processedStaffList}
+          calcHours={calculateTaskWorkingHours}
+        />
 
         {/* Filter and Search Bar */}
         <div
@@ -1306,6 +1377,16 @@ export const NotionReportsView: React.FC<NotionReportsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Interactive Graphs & Analytics Across All Departments */}
+      <WorkReportsGraphSection
+        scopeLabel="All Departments"
+        tasks={tasks}
+        departments={departments}
+        calcHours={calculateTaskWorkingHours}
+        onSelectDepartment={handleSelectDepartment}
+        isDepartmentInTask={(t, d) => isTaskInDepartment(t, d.id, d.name)}
+      />
 
       {/* Two Column Section: Department Breakdown & Priority Distribution */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px', marginBottom: '28px' }}>

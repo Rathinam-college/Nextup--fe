@@ -40,6 +40,7 @@ import {
   LayoutList,
 } from 'lucide-react';
 import { printRoutineWorkReport } from '../utils/printReportUtils';
+import { DonutBreakdownCard, StackedCompareBarCard } from './WorkReportCharts';
 
 
 interface RoutineWorkViewProps {
@@ -3044,6 +3045,49 @@ export const RoutineWorkView: React.FC<RoutineWorkViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Interactive Routine Work Graphs */}
+          {filteredReportLogs.length > 0 && (() => {
+            const getLogFreq = (l: RoutineWorkLog) => {
+              const item = items.find((i) => String(i.id) === String(l.item_id || (l as any).item));
+              return l.item_frequency || item?.frequency || 'DAILY';
+            };
+            const freqSegments = [
+              { key: 'DAILY', label: 'Daily Checks', value: filteredReportLogs.filter((l) => getLogFreq(l) === 'DAILY').length, color: '#3b82f6' },
+              { key: 'WEEKLY', label: 'Weekly Checks', value: filteredReportLogs.filter((l) => getLogFreq(l) === 'WEEKLY').length, color: '#10b981' },
+              { key: 'MONTHLY', label: 'Monthly Checks', value: filteredReportLogs.filter((l) => getLogFreq(l) === 'MONTHLY').length, color: '#8b5cf6' },
+              { key: 'YEARLY', label: 'Yearly Checks', value: filteredReportLogs.filter((l) => getLogFreq(l) === 'YEARLY').length, color: '#f59e0b' },
+            ];
+            const deptGraphRows = departmentReportStats
+              .slice()
+              .sort((a, b) => b.completions - a.completions)
+              .map((d) => ({
+                id: d.id,
+                label: d.name,
+                primaryValue: d.completions,
+                secondaryValue: 0,
+                badge: d.totalCount > 0 ? `${d.totalCount} units` : undefined,
+              }));
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
+                <DonutBreakdownCard
+                  title="Routine Completions by Cycle"
+                  subtitle="Daily, Weekly, Monthly & Yearly distribution"
+                  segments={freqSegments}
+                  centerPrimary={`${reportKpis.totalCompletions}`}
+                  centerSecondary="Checks Done"
+                />
+                <StackedCompareBarCard
+                  title="Department Checklist Activity Graph"
+                  subtitle="Completed routine checks across filtered departments"
+                  rows={deptGraphRows}
+                  primaryLabel="Completed Checks"
+                  secondaryLabel=""
+                  primaryColor="#7c3aed"
+                />
+              </div>
+            );
+          })()}
 
           {/* Department Volume Matrix Summary */}
           {departmentReportStats.length > 0 && (
