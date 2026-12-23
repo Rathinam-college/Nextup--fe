@@ -893,9 +893,11 @@ const DashboardContent: React.FC = () => {
                 />
               )}
 
-              {currentView === 'settings' && currentUser.role === 'SUPER_ADMIN' && (
+              {currentView === 'settings' && isGM && (
                 <NotionSettingsView
                   currentUserRole={currentUser.role}
+                  currentUserId={currentUser.id}
+                  staffList={staffList}
                   departments={visibleDepartments}
                   onOpenCreateStaff={() => {
                     setEditingStaff(null);

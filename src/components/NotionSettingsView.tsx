@@ -42,6 +42,9 @@ import {
   LogOut,
   Radio,
   Wifi,
+  ArrowRightLeft,
+  ArrowRight,
+  UserX,
 } from 'lucide-react';
 import { triggerTestWorkReminder } from '../services/notifications';
 import { useLanguage } from '../context/LanguageContext';
@@ -49,6 +52,8 @@ import { LanguageToggle } from './LanguageToggle';
 
 interface NotionSettingsViewProps {
   currentUserRole: Role;
+  currentUserId?: number;
+  staffList?: User[];
   departments: Department[];
   onOpenCreateStaff: () => void;
   onEditStaff: (user: User) => void;
@@ -59,6 +64,8 @@ interface NotionSettingsViewProps {
 
 export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
   currentUserRole,
+  currentUserId,
+  staffList,
   departments,
   onOpenCreateStaff,
   onEditStaff,
@@ -67,7 +74,10 @@ export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
   onRefreshData,
 }) => {
   const { t, isTamil } = useLanguage();
-  const [activeTab, setActiveTab] = useState<'database' | 'users' | 'audit' | 'email' | 'app_usage'>('database');
+  const isSuperAdmin = currentUserRole === 'SUPER_ADMIN';
+  const [activeTab, setActiveTab] = useState<'database' | 'handover' | 'users' | 'audit' | 'email' | 'app_usage'>(
+    isSuperAdmin ? 'database' : 'handover'
+  );
   const [systemStats, setSystemStats] = useState<SystemStats | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [loadingStats, setLoadingStats] = useState(false);
@@ -381,11 +391,106 @@ export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
     }
   };
 
+  // Staff Work Handover & Account Replacement State
+  const [handoverFromId, setHandoverFromId] = useState<number | ''>('');
+  const [handoverToId, setHandoverToId] = useState<number | ''>('');
+  const [handoverPreview, setHandoverPreview] = useState<Awaited<ReturnType<typeof api.getHandoverPreview>> | null>(null);
+  const [loadingHandoverPreview, setLoadingHandoverPreview] = useState(false);
+  const [handoverScope, setHandoverScope] = useState<'ACTIVE_ONLY' | 'ALL'>('ACTIVE_ONLY');
+  const [handoverPrimary, setHandoverPrimary] = useState(true);
+  const [handoverCoAssign, setHandoverCoAssign] = useState(true);
+  const [handoverRoutines, setHandoverRoutines] = useState(true);
+  const [handoverDeptMode, setHandoverDeptMode] = useState<'KEEP' | 'TARGET_USER_DEPT' | number>('KEEP');
+  const [handoverNotify, setHandoverNotify] = useState(true);
+  const [handoverRemoveMode, setHandoverRemoveMode] = useState<'KEEP' | 'DEACTIVATE' | 'DELETE'>('KEEP');
+  const [executingHandover, setExecutingHandover] = useState(false);
+  const [handoverResult, setHandoverResult] = useState<{
+    status: string;
+    message: string;
+    transferred: { primary_tasks: number; co_assigned_tasks: number; routine_items: number; total: number };
+    remove_old_user_mode: 'KEEP' | 'DEACTIVATE' | 'DELETE';
+    removal_summary: string;
+  } | null>(null);
+  const [handoverError, setHandoverError] = useState<string | null>(null);
+  const [showHandoverConfirm, setShowHandoverConfirm] = useState(false);
+
+  // Sync newly created/updated staff from parent automatically
   useEffect(() => {
-    fetchStats();
+    if (staffList && staffList.length > 0) {
+      setUsers(staffList);
+    }
+  }, [staffList]);
+
+  const loadHandoverPreview = async (fromId: number) => {
+    try {
+      setLoadingHandoverPreview(true);
+      setHandoverError(null);
+      const data = await api.getHandoverPreview(fromId);
+      setHandoverPreview(data);
+    } catch (err: any) {
+      setHandoverPreview(null);
+      setHandoverError(err.message || 'Failed to inspect user workload.');
+    } finally {
+      setLoadingHandoverPreview(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'handover' && handoverFromId) {
+      loadHandoverPreview(Number(handoverFromId));
+    } else if (!handoverFromId) {
+      setHandoverPreview(null);
+    }
+  }, [activeTab, handoverFromId]);
+
+  const handleExecuteHandover = async () => {
+    if (!handoverFromId || !handoverToId) return;
+    try {
+      setExecutingHandover(true);
+      setHandoverError(null);
+      const res = await api.executeHandover({
+        from_user_id: Number(handoverFromId),
+        to_user_id: Number(handoverToId),
+        task_scope: handoverScope,
+        transfer_primary_tasks: handoverPrimary,
+        transfer_co_assignments: handoverCoAssign,
+        transfer_routine_items: handoverRoutines,
+        update_department: handoverDeptMode,
+        notify_new_assignee: handoverNotify,
+        remove_old_user_mode: handoverRemoveMode,
+      });
+      setHandoverResult(res);
+      setShowHandoverConfirm(false);
+      setActionSuccessMessage(res.message);
+      setTimeout(() => setActionSuccessMessage(null), 7000);
+
+      if (handoverRemoveMode === 'DELETE') {
+        setHandoverFromId('');
+        setHandoverPreview(null);
+      } else {
+        await loadHandoverPreview(Number(handoverFromId));
+      }
+      setHandoverRemoveMode('KEEP');
+      await fetchUsers();
+      if (isSuperAdmin) {
+        fetchStats();
+      }
+      onRefreshData();
+    } catch (err: any) {
+      setHandoverError(err.message || 'Handover failed. Please verify selection and try again.');
+      setShowHandoverConfirm(false);
+    } finally {
+      setExecutingHandover(false);
+    }
+  };
+
+  useEffect(() => {
     fetchUsers();
-    fetchEmailStatus();
-  }, []);
+    if (isSuperAdmin) {
+      fetchStats();
+      fetchEmailStatus();
+    }
+  }, [isSuperAdmin]);
 
   const handleDownloadSql = async () => {
     try {
@@ -660,12 +765,15 @@ export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <span className="notion-tag tag-purple" style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', borderRadius: '9999px', fontWeight: 700 }}>
               <Shield size={13} />
-              {isTamil ? 'நிர்வாகி பாதுகாப்பு' : 'Super Admin Protected'}
+              {isSuperAdmin
+                ? (isTamil ? 'நிர்வாகி பாதுகாப்பு' : 'Super Admin Protected')
+                : (isTamil ? 'GM & நிர்வாகி கட்டுப்பாடு' : 'GM & Admin Controls')}
             </span>
             <button
               onClick={() => {
-                fetchStats();
+                if (isSuperAdmin) fetchStats();
                 fetchUsers();
+                if (handoverFromId && activeTab === 'handover') loadHandoverPreview(Number(handoverFromId));
                 onRefreshData();
               }}
               className="notion-btn notion-btn-bordered"
@@ -760,27 +868,51 @@ export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
           border: '1px solid var(--notion-border-subtle)',
           marginBottom: '28px',
           width: 'fit-content',
+          flexWrap: 'wrap',
         }}
       >
+        {isSuperAdmin && (
+          <button
+            onClick={() => setActiveTab('database')}
+            className="notion-btn"
+            style={{
+              padding: '7px 14px',
+              fontSize: '12.5px',
+              fontWeight: activeTab === 'database' ? 700 : 500,
+              color: activeTab === 'database' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
+              borderRadius: '9px',
+              background: activeTab === 'database' ? 'var(--notion-card)' : 'transparent',
+              boxShadow: activeTab === 'database' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              border: 'none',
+            }}
+          >
+            <Database size={15} style={{ color: activeTab === 'database' ? 'var(--notion-blue)' : 'inherit' }} />
+            <span>{isTamil ? 'தரவுத்தளம் & காப்புநகல்' : 'Database & Backup'}</span>
+          </button>
+        )}
+
         <button
-          onClick={() => setActiveTab('database')}
+          onClick={() => setActiveTab('handover')}
           className="notion-btn"
           style={{
             padding: '7px 14px',
             fontSize: '12.5px',
-            fontWeight: activeTab === 'database' ? 700 : 500,
-            color: activeTab === 'database' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
+            fontWeight: activeTab === 'handover' ? 700 : 500,
+            color: activeTab === 'handover' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
             borderRadius: '9px',
-            background: activeTab === 'database' ? 'var(--notion-card)' : 'transparent',
-            boxShadow: activeTab === 'database' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
+            background: activeTab === 'handover' ? 'var(--notion-card)' : 'transparent',
+            boxShadow: activeTab === 'handover' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
             border: 'none',
           }}
         >
-          <Database size={15} style={{ color: activeTab === 'database' ? 'var(--notion-blue)' : 'inherit' }} />
-          <span>{isTamil ? 'தரவுத்தளம் & காப்புநகல்' : 'Database & Backup'}</span>
+          <ArrowRightLeft size={15} style={{ color: activeTab === 'handover' ? '#ec4899' : 'inherit' }} />
+          <span>{isTamil ? 'பணி மாற்றம் & ஊழியர் ஒப்படைப்பு' : 'Staff Handover & Transfer'}</span>
         </button>
 
         <button
@@ -825,53 +957,608 @@ export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
           <span>{isTamil ? 'செயல்பாட்டு பதிவுகள்' : 'Audit Logs'}</span>
         </button>
 
-        <button
-          onClick={() => setActiveTab('email')}
-          className="notion-btn"
-          style={{
-            padding: '7px 14px',
-            fontSize: '12.5px',
-            fontWeight: activeTab === 'email' ? 700 : 500,
-            color: activeTab === 'email' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
-            borderRadius: '9px',
-            background: activeTab === 'email' ? 'var(--notion-card)' : 'transparent',
-            boxShadow: activeTab === 'email' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            border: 'none',
-          }}
-        >
-          <Mail size={15} style={{ color: activeTab === 'email' ? 'var(--notion-blue)' : 'inherit' }} />
-          <span>{isTamil ? `மின்னஞ்சல் & SMTP (${emailLogsList.length})` : `Email & SMTP (${emailLogsList.length})`}</span>
-        </button>
-        <button
-          onClick={() => {
-            setActiveTab('app_usage');
-            fetchAppUsageData();
-          }}
-          className="notion-btn"
-          style={{
-            padding: '7px 14px',
-            fontSize: '12.5px',
-            fontWeight: activeTab === 'app_usage' ? 700 : 500,
-            color: activeTab === 'app_usage' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
-            borderRadius: '9px',
-            background: activeTab === 'app_usage' ? 'var(--notion-card)' : 'transparent',
-            boxShadow: activeTab === 'app_usage' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            border: 'none',
-          }}
-        >
-          <Smartphone size={15} style={{ color: activeTab === 'app_usage' ? '#10b981' : 'inherit' }} />
-          <span>{isTamil ? `மொபைல் & அமர்வுகள் (${appUsageData?.devices?.length ?? 0})` : `Mobile App & Sessions (${appUsageData?.devices?.length ?? 0})`}</span>
-        </button>
+        {isSuperAdmin && (
+          <button
+            onClick={() => setActiveTab('email')}
+            className="notion-btn"
+            style={{
+              padding: '7px 14px',
+              fontSize: '12.5px',
+              fontWeight: activeTab === 'email' ? 700 : 500,
+              color: activeTab === 'email' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
+              borderRadius: '9px',
+              background: activeTab === 'email' ? 'var(--notion-card)' : 'transparent',
+              boxShadow: activeTab === 'email' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              border: 'none',
+            }}
+          >
+            <Mail size={15} style={{ color: activeTab === 'email' ? 'var(--notion-blue)' : 'inherit' }} />
+            <span>{isTamil ? `மின்னஞ்சல் & SMTP (${emailLogsList.length})` : `Email & SMTP (${emailLogsList.length})`}</span>
+          </button>
+        )}
+
+        {isSuperAdmin && (
+          <button
+            onClick={() => {
+              setActiveTab('app_usage');
+              fetchAppUsageData();
+            }}
+            className="notion-btn"
+            style={{
+              padding: '7px 14px',
+              fontSize: '12.5px',
+              fontWeight: activeTab === 'app_usage' ? 700 : 500,
+              color: activeTab === 'app_usage' ? 'var(--notion-text)' : 'var(--notion-text-dim)',
+              borderRadius: '9px',
+              background: activeTab === 'app_usage' ? 'var(--notion-card)' : 'transparent',
+              boxShadow: activeTab === 'app_usage' ? '0 1px 4px rgba(0,0,0,0.06)' : 'none',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              border: 'none',
+            }}
+          >
+            <Smartphone size={15} style={{ color: activeTab === 'app_usage' ? '#10b981' : 'inherit' }} />
+            <span>{isTamil ? `மொபைல் & அமர்வுகள் (${appUsageData?.devices?.length ?? 0})` : `Mobile App & Sessions (${appUsageData?.devices?.length ?? 0})`}</span>
+          </button>
+        )}
       </div>
 
+      {/* ================= TAB: STAFF HANDOVER & WORK PUSH ================= */}
+      {activeTab === 'handover' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {/* Hero Explanation Banner */}
+          <div
+            className="notion-card"
+            style={{
+              padding: '20px 24px',
+              background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.06), rgba(99, 102, 241, 0.08))',
+              border: '1px solid rgba(236, 72, 153, 0.25)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                <div
+                  style={{
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '12px',
+                    background: 'rgba(236, 72, 153, 0.14)',
+                    color: '#db2777',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <ArrowRightLeft size={22} />
+                </div>
+                <div>
+                  <h2 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0, color: 'var(--notion-text)' }}>
+                    {isTamil
+                      ? 'பணி ஒப்படைப்பு & ஊழியர் மாற்றம் (Staff Handover & Reassign)'
+                      : 'Staff / Manager Work Handover & Account Replacement'}
+                  </h2>
+                  <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: 'var(--notion-text-dim)', maxWidth: '780px', lineHeight: 1.5 }}>
+                    Push working, waiting, and pending tasks, co-assigned team tasks, and routine checklists from any outgoing or reassigned employee/manager to a new or existing person across any department. Removing or deactivating the old user account is completely optional.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenCreateStaff}
+                className="notion-btn notion-btn-bordered"
+                style={{ fontSize: '12.5px', padding: '7px 14px', fontWeight: 600, gap: '6px' }}
+              >
+                <UserPlus size={14} />
+                <span>+ Create New Replacement Staff</span>
+              </button>
+            </div>
+          </div>
+
+          {handoverError && (
+            <div
+              style={{
+                padding: '12px 16px',
+                borderRadius: '10px',
+                background: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                color: '#ef4444',
+                fontSize: '13px',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <AlertTriangle size={16} />
+              <span>{handoverError}</span>
+            </div>
+          )}
+
+          {handoverResult && (
+            <div
+              style={{
+                padding: '14px 18px',
+                borderRadius: '10px',
+                background: 'rgba(16, 185, 129, 0.1)',
+                border: '1px solid rgba(16, 185, 129, 0.3)',
+                color: 'var(--notion-text)',
+                fontSize: '13px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, color: '#059669' }}>
+                <CheckCircle2 size={17} />
+                <span>Work Handover Completed Successfully</span>
+              </div>
+              <div>{handoverResult.message}</div>
+            </div>
+          )}
+
+          {/* Step 1: Select Source & Target Personnel */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: '16px', alignItems: 'stretch' }}>
+            {/* FROM USER */}
+            <div className="notion-card" style={{ padding: '18px' }}>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase', color: '#dc2626', marginBottom: '8px' }}>
+                1. From Person (Leaving / Old / Shifting)
+              </label>
+              <select
+                value={handoverFromId === '' ? '' : String(handoverFromId)}
+                onChange={(e) => {
+                  const val = e.target.value ? Number(e.target.value) : '';
+                  setHandoverFromId(val);
+                  if (val && val === handoverToId) {
+                    setHandoverToId('');
+                  }
+                  setHandoverResult(null);
+                  setHandoverError(null);
+                }}
+                className="notion-select"
+                style={{ width: '100%', fontSize: '13px', padding: '9px 12px' }}
+              >
+                <option value="">-- Select outgoing / old person --</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name || u.username} (@{u.username}) • {u.role_display || u.role} • {u.department_name || 'Global'}{u.is_active === false ? ' [Suspended]' : ''}
+                  </option>
+                ))}
+              </select>
+
+              {loadingHandoverPreview && (
+                <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--notion-text-dim)' }}>
+                  Scanning assigned, waiting &amp; routine work...
+                </div>
+              )}
+
+              {handoverPreview && !loadingHandoverPreview && (
+                <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--notion-text)' }}>
+                    Current Workload Held by {handoverPreview.from_user.full_name}:
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+                    <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'var(--notion-hover)', fontSize: '12px' }}>
+                      <div style={{ color: 'var(--notion-text-dim)', fontSize: '11px' }}>To Do (Pending)</div>
+                      <div style={{ fontWeight: 800, fontSize: '15px', color: 'var(--notion-text)' }}>{handoverPreview.tasks.todo}</div>
+                    </div>
+                    <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.08)', fontSize: '12px' }}>
+                      <div style={{ color: '#2563eb', fontSize: '11px' }}>In Progress (Working)</div>
+                      <div style={{ fontWeight: 800, fontSize: '15px', color: '#2563eb' }}>{handoverPreview.tasks.in_progress}</div>
+                    </div>
+                    <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.1)', fontSize: '12px' }}>
+                      <div style={{ color: '#d97706', fontSize: '11px' }}>Waiting Approval / Changes</div>
+                      <div style={{ fontWeight: 800, fontSize: '15px', color: '#d97706' }}>
+                        {handoverPreview.tasks.pending_gm_approval + handoverPreview.tasks.changes_requested}
+                      </div>
+                    </div>
+                    <div style={{ padding: '8px 10px', borderRadius: '8px', background: 'rgba(139, 92, 246, 0.08)', fontSize: '12px' }}>
+                      <div style={{ color: '#7c3aed', fontSize: '11px' }}>Co-Assigned + Routine</div>
+                      <div style={{ fontWeight: 800, fontSize: '15px', color: '#7c3aed' }}>
+                        {handoverPreview.co_assigned_tasks.active_total} + {handoverPreview.routine_items.all_total}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: 'var(--notion-text-dim)' }}>
+                    Total Active Tasks: <strong>{handoverPreview.tasks.active_total}</strong> • Closed Tasks: <strong>{handoverPreview.tasks.closed}</strong> • Routine Checklists: <strong>{handoverPreview.routine_items.all_total}</strong>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ARROW CONNECTOR */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0 4px' }}>
+              <div
+                style={{
+                  width: '40px',
+                  height: '40px',
+                  borderRadius: '9999px',
+                  background: 'rgba(99, 102, 241, 0.12)',
+                  color: '#4f46e5',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <ArrowRight size={20} />
+              </div>
+            </div>
+
+            {/* TO USER */}
+            <div className="notion-card" style={{ padding: '18px' }}>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, textTransform: 'uppercase', color: '#059669', marginBottom: '8px' }}>
+                2. To Person (New or Existing Staff / Manager — Any Dept)
+              </label>
+              <select
+                value={handoverToId === '' ? '' : String(handoverToId)}
+                onChange={(e) => {
+                  setHandoverToId(e.target.value ? Number(e.target.value) : '');
+                  setHandoverError(null);
+                }}
+                className="notion-select"
+                style={{ width: '100%', fontSize: '13px', padding: '9px 12px' }}
+              >
+                <option value="">-- Select replacement / target person --</option>
+                {users
+                  .filter((u) => u.is_active !== false && Number(u.id) !== Number(handoverFromId))
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name || u.username} (@{u.username}) • {u.role_display || u.role} • {u.department_name || 'Global'}
+                    </option>
+                  ))}
+              </select>
+
+              {handoverToId && (() => {
+                const targetObj = users.find((u) => Number(u.id) === Number(handoverToId));
+                if (!targetObj) return null;
+                return (
+                  <div style={{ marginTop: '14px', padding: '12px', borderRadius: '8px', background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.25)', fontSize: '12px' }}>
+                    <div style={{ fontWeight: 700, color: '#047857', marginBottom: '4px' }}>
+                      Target Assignee Selected: {targetObj.full_name || targetObj.username}
+                    </div>
+                    <div style={{ color: 'var(--notion-text-muted)' }}>
+                      Role: <strong>{targetObj.role_display || targetObj.role}</strong> • Department: <strong>{targetObj.department_name || 'Global / All Depts'}</strong>
+                    </div>
+                    {targetObj.email && (
+                      <div style={{ color: 'var(--notion-text-dim)', marginTop: '2px' }}>
+                        Email: {targetObj.email}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+
+          {/* Step 2: Transfer Configuration & Optional Removal */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            {/* What to Transfer */}
+            <div className="notion-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--notion-text)' }}>
+                3. Select Work &amp; Department Changes to Push
+              </div>
+
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--notion-text-muted)', marginBottom: '6px' }}>
+                  Task Status Scope:
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setHandoverScope('ACTIVE_ONLY')}
+                    className={`notion-btn ${handoverScope === 'ACTIVE_ONLY' ? 'notion-btn-primary' : 'notion-btn-bordered'}`}
+                    style={{ fontSize: '12px', padding: '6px 12px' }}
+                  >
+                    Working, Waiting &amp; Pending Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHandoverScope('ALL')}
+                    className={`notion-btn ${handoverScope === 'ALL' ? 'notion-btn-primary' : 'notion-btn-bordered'}`}
+                    style={{ fontSize: '12px', padding: '6px 12px' }}
+                  >
+                    All Tasks (Incl. Closed History)
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={handoverPrimary} onChange={(e) => setHandoverPrimary(e.target.checked)} />
+                  <span>Push directly assigned Tasks</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={handoverCoAssign} onChange={(e) => setHandoverCoAssign(e.target.checked)} />
+                  <span>Push Co-Assigned Multi-Member &amp; Meeting Tasks</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={handoverRoutines} onChange={(e) => setHandoverRoutines(e.target.checked)} />
+                  <span>Push Routine Work Checklists (Daily / Weekly / Monthly / Yearly)</span>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={handoverNotify} onChange={(e) => setHandoverNotify(e.target.checked)} />
+                  <span>Send Handover Summary Email &amp; In-App Alert to New Person</span>
+                </label>
+              </div>
+
+              <div style={{ marginTop: '4px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--notion-text-muted)', marginBottom: '6px' }}>
+                  Department Change on Pushed Work (Dept-to-Dept):
+                </label>
+                <select
+                  value={String(handoverDeptMode)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'KEEP' || v === 'TARGET_USER_DEPT') setHandoverDeptMode(v);
+                    else setHandoverDeptMode(Number(v));
+                  }}
+                  className="notion-select"
+                  style={{ width: '100%', fontSize: '12.5px', padding: '8px 10px' }}
+                >
+                  <option value="KEEP">Keep original department on tasks &amp; checklists</option>
+                  <option value="TARGET_USER_DEPT">Move pushed work to Target Person&apos;s department</option>
+                  {departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      Move all pushed work to: {d.name} ({d.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Optional Old Person Removal */}
+            <div className="notion-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--notion-text)' }}>
+                  4. Old Person Account Action
+                </div>
+                <span className="notion-tag tag-blue" style={{ fontSize: '11px', fontWeight: 700 }}>
+                  Optional
+                </span>
+              </div>
+              <p style={{ margin: 0, fontSize: '12px', color: 'var(--notion-text-dim)', lineHeight: 1.5 }}>
+                Choose whether to keep the old person&apos;s account active (for department/manager changes), deactivate it, or permanently delete it after transferring all work.
+              </p>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: handoverRemoveMode === 'KEEP' ? '1.5px solid var(--notion-blue)' : '1px solid var(--notion-border)',
+                    background: handoverRemoveMode === 'KEEP' ? 'rgba(35, 131, 226, 0.06)' : 'transparent',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="handoverRemoveMode"
+                    checked={handoverRemoveMode === 'KEEP'}
+                    onChange={() => setHandoverRemoveMode('KEEP')}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--notion-text)' }}>
+                      Keep Old Person Active (No Removal)
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--notion-text-dim)' }}>
+                      Transfer selected tasks only; user stays active (best for dept-to-dept or manager role changes).
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: handoverRemoveMode === 'DEACTIVATE' ? '1.5px solid #f59e0b' : '1px solid var(--notion-border)',
+                    background: handoverRemoveMode === 'DEACTIVATE' ? 'rgba(245, 158, 11, 0.08)' : 'transparent',
+                    cursor: Number(handoverFromId) === Number(currentUserId) ? 'not-allowed' : 'pointer',
+                    opacity: Number(handoverFromId) === Number(currentUserId) ? 0.55 : 1,
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="handoverRemoveMode"
+                    disabled={Number(handoverFromId) === Number(currentUserId)}
+                    checked={handoverRemoveMode === 'DEACTIVATE'}
+                    onChange={() => setHandoverRemoveMode('DEACTIVATE')}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#b45309' }}>
+                      Deactivate / Mark Left Company
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--notion-text-dim)' }}>
+                      Suspends login &amp; revokes sessions cleanly while keeping historical task/comment attribution.
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: handoverRemoveMode === 'DELETE' ? '1.5px solid #ef4444' : '1px solid var(--notion-border)',
+                    background: handoverRemoveMode === 'DELETE' ? 'rgba(239, 68, 68, 0.08)' : 'transparent',
+                    cursor: Number(handoverFromId) === Number(currentUserId) ? 'not-allowed' : 'pointer',
+                    opacity: Number(handoverFromId) === Number(currentUserId) ? 0.55 : 1,
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="handoverRemoveMode"
+                    disabled={Number(handoverFromId) === Number(currentUserId)}
+                    checked={handoverRemoveMode === 'DELETE'}
+                    onChange={() => setHandoverRemoveMode('DELETE')}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <div>
+                    <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#dc2626' }}>
+                      Permanently Remove Old User Account
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--notion-text-dim)' }}>
+                      Deletes the old account after safely preserving created tasks, routines, and comments under the new person.
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Execute Action Bar */}
+          <div
+            className="notion-card"
+            style={{
+              padding: '16px 22px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div style={{ fontSize: '12.5px', color: 'var(--notion-text-muted)' }}>
+              {handoverFromId && handoverToId ? (
+                <span>
+                  Ready to push selected work and apply optional account action (
+                  <strong>
+                    {handoverRemoveMode === 'KEEP'
+                      ? 'Keep Old Account'
+                      : handoverRemoveMode === 'DEACTIVATE'
+                      ? 'Deactivate Old Account'
+                      : 'Delete Old Account'}
+                  </strong>
+                  ).
+                </span>
+              ) : (
+                <span>Select both a source (From) person and a target (To) person to continue.</span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!handoverFromId || !handoverToId || executingHandover || (!handoverPrimary && !handoverCoAssign && !handoverRoutines && handoverRemoveMode === 'KEEP')}
+              onClick={() => setShowHandoverConfirm(true)}
+              className="notion-btn notion-btn-primary"
+              style={{
+                padding: '9px 20px',
+                fontSize: '13px',
+                fontWeight: 700,
+                gap: '8px',
+                background: handoverRemoveMode === 'DELETE' ? '#dc2626' : undefined,
+              }}
+            >
+              {handoverRemoveMode === 'DELETE' ? <UserX size={15} /> : <ArrowRightLeft size={15} />}
+              <span>
+                {executingHandover
+                  ? 'Executing Handover...'
+                  : handoverRemoveMode === 'DELETE'
+                  ? 'Push Work & Remove Old Person'
+                  : handoverRemoveMode === 'DEACTIVATE'
+                  ? 'Push Work & Deactivate Old Person'
+                  : 'Push Work to Selected Person'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Handover Confirmation Modal */}
+      {showHandoverConfirm && handoverFromId && handoverToId && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div className="notion-card" style={{ maxWidth: '480px', width: '100%', padding: '24px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
+              <ArrowRightLeft size={20} style={{ color: handoverRemoveMode === 'DELETE' ? '#dc2626' : '#4f46e5' }} />
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: 'var(--notion-text)' }}>
+                Confirm Staff Handover &amp; Work Transfer
+              </h3>
+            </div>
+            <p style={{ fontSize: '13px', color: 'var(--notion-text-muted)', lineHeight: 1.55, margin: '0 0 16px' }}>
+              {(() => {
+                const fromObj = users.find((u) => Number(u.id) === Number(handoverFromId));
+                const toObj = users.find((u) => Number(u.id) === Number(handoverToId));
+                return (
+                  <>
+                    Transferring{' '}
+                    <strong>
+                      {handoverScope === 'ACTIVE_ONLY' ? 'working, waiting & pending tasks' : 'all tasks (incl. closed)'}
+                    </strong>{' '}
+                    {handoverCoAssign ? '+ co-assignments ' : ''}
+                    {handoverRoutines ? '+ routine checklists ' : ''}
+                    from <strong>{fromObj?.full_name || fromObj?.username}</strong> to{' '}
+                    <strong>{toObj?.full_name || toObj?.username}</strong>.
+                    <br />
+                    <br />
+                    Old account action:{' '}
+                    <strong style={{ color: handoverRemoveMode === 'DELETE' ? '#dc2626' : handoverRemoveMode === 'DEACTIVATE' ? '#d97706' : '#059669' }}>
+                      {handoverRemoveMode === 'KEEP'
+                        ? 'Keep Active (No removal)'
+                        : handoverRemoveMode === 'DEACTIVATE'
+                        ? 'Deactivate (Suspend login)'
+                        : 'PERMANENTLY DELETE user account'}
+                    </strong>
+                    .
+                  </>
+                );
+              })()}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                disabled={executingHandover}
+                onClick={() => setShowHandoverConfirm(false)}
+                className="notion-btn notion-btn-bordered"
+                style={{ padding: '7px 14px', fontSize: '12.5px' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={executingHandover}
+                onClick={handleExecuteHandover}
+                className="notion-btn notion-btn-primary"
+                style={{
+                  padding: '7px 16px',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  background: handoverRemoveMode === 'DELETE' ? '#dc2626' : undefined,
+                }}
+              >
+                {executingHandover ? 'Transferring...' : 'Confirm & Push Work'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ================= TAB 1: DATABASE BACKUP & SQL DUMP ================= */}
-      {activeTab === 'database' && (
+      {isSuperAdmin && activeTab === 'database' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
           {/* Connection Summary Cards */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px' }}>
@@ -1873,28 +2560,48 @@ export const NotionSettingsView: React.FC<NotionSettingsViewProps> = ({
                       {/* Actions */}
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                          {/* Toggle Active Status */}
-                          <button
-                            onClick={() => handleToggleStatus(user)}
-                            className="notion-btn"
-                            title={user.is_active !== false ? 'Suspend User' : 'Activate User'}
-                            style={{ padding: '4px 7px', color: user.is_active !== false ? '#f59e0b' : '#10b981' }}
-                          >
-                            <Power size={13} />
-                          </button>
-
-                          {/* Reset Password */}
+                          {/* Handover / Reassign Work */}
                           <button
                             onClick={() => {
-                              setResetPasswordUser(user);
-                              setNewPassword('');
+                              setHandoverFromId(user.id);
+                              setHandoverToId('');
+                              setHandoverResult(null);
+                              setHandoverError(null);
+                              setActiveTab('handover');
                             }}
                             className="notion-btn"
-                            title="Reset User Password"
-                            style={{ padding: '4px 7px', color: '#6366f1' }}
+                            title="Push / Handover Work to Another Person"
+                            style={{ padding: '4px 7px', color: '#ec4899' }}
                           >
-                            <KeyRound size={13} />
+                            <ArrowRightLeft size={13} />
                           </button>
+
+                          {/* Toggle Active Status (Super Admin) */}
+                          {isSuperAdmin && (
+                            <button
+                              onClick={() => handleToggleStatus(user)}
+                              className="notion-btn"
+                              title={user.is_active !== false ? 'Suspend User' : 'Activate User'}
+                              style={{ padding: '4px 7px', color: user.is_active !== false ? '#f59e0b' : '#10b981' }}
+                            >
+                              <Power size={13} />
+                            </button>
+                          )}
+
+                          {/* Reset Password (Super Admin) */}
+                          {isSuperAdmin && (
+                            <button
+                              onClick={() => {
+                                setResetPasswordUser(user);
+                                setNewPassword('');
+                              }}
+                              className="notion-btn"
+                              title="Reset User Password"
+                              style={{ padding: '4px 7px', color: '#6366f1' }}
+                            >
+                              <KeyRound size={13} />
+                            </button>
+                          )}
 
                           {/* Edit User */}
                           <button

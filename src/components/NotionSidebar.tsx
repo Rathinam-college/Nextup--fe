@@ -583,7 +583,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
           )}
 
           {/* Directory & Analytics */}
-          {(isUserAllowedToViewPage(currentUser, 'staff') || isUserAllowedToViewPage(currentUser, 'report') || (isSuperAdmin && isUserAllowedToViewPage(currentUser, 'settings'))) && (
+          {(isUserAllowedToViewPage(currentUser, 'staff') || isUserAllowedToViewPage(currentUser, 'report') || (isGM && isUserAllowedToViewPage(currentUser, 'settings'))) && (
             <>
               <div
                 style={{
@@ -642,7 +642,7 @@ export const NotionSidebar: React.FC<NotionSidebarProps> = ({
                 </button>
               )}
 
-              {isSuperAdmin && isUserAllowedToViewPage(currentUser, 'settings') && (
+              {isGM && isUserAllowedToViewPage(currentUser, 'settings') && (
                 <button
                   onClick={() => onSelectView('settings')}
                   className="notion-btn"

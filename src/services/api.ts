@@ -468,6 +468,69 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email }),
     }),
+  getHandoverPreview: (fromUserId: number) =>
+    request<{
+      from_user: {
+        id: number;
+        username: string;
+        full_name: string;
+        email: string;
+        role: string;
+        role_display: string;
+        department: number | null;
+        department_name: string;
+        department_code: string;
+        is_active: boolean;
+      };
+      tasks: {
+        todo: number;
+        in_progress: number;
+        pending_gm_approval: number;
+        changes_requested: number;
+        closed: number;
+        active_total: number;
+        all_total: number;
+      };
+      co_assigned_tasks: {
+        active_total: number;
+        all_total: number;
+      };
+      routine_items: {
+        active_total: number;
+        all_total: number;
+      };
+      created_records: {
+        tasks_created: number;
+        routines_created: number;
+        comments_authored: number;
+      };
+    }>(`/api/admin/handover-preview/?from_user_id=${fromUserId}`),
+  executeHandover: (payload: {
+    from_user_id: number;
+    to_user_id: number;
+    task_scope: 'ACTIVE_ONLY' | 'ALL';
+    transfer_primary_tasks: boolean;
+    transfer_co_assignments: boolean;
+    transfer_routine_items: boolean;
+    update_department: 'KEEP' | 'TARGET_USER_DEPT' | number;
+    notify_new_assignee: boolean;
+    remove_old_user_mode: 'KEEP' | 'DEACTIVATE' | 'DELETE';
+  }) =>
+    request<{
+      status: string;
+      message: string;
+      transferred: {
+        primary_tasks: number;
+        co_assigned_tasks: number;
+        routine_items: number;
+        total: number;
+      };
+      remove_old_user_mode: 'KEEP' | 'DEACTIVATE' | 'DELETE';
+      removal_summary: string;
+    }>('/api/admin/handover-execute/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Self Tasks (Personal tasks strictly private to each user)
   getSelfTasks: (params?: { status?: string; is_completed?: boolean }) => {
